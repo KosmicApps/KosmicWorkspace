@@ -6,9 +6,12 @@ use cef::*;
 /// Process message sent from a renderer when a page shows a notification.
 /// Arguments: id, title, body, icon URL, tag.
 pub(crate) const MSG_NOTIFY: &str = "dock.notify";
+/// Process message sent when a page calls `getDisplayMedia`. Argument: request id.
+pub(crate) const MSG_SHARE: &str = "dock.share";
 
 const NOTIFICATION_SHIM: &str = include_str!("shims/notification.js");
 const BRAND_SHIM: &str = include_str!("shims/brand.js");
+const DISPLAY_MEDIA_SHIM: &str = include_str!("shims/display_media.js");
 
 pub(crate) fn app(extra_switches: Vec<String>) -> cef::App {
     DockApp::new(extra_switches)
@@ -81,43 +84,44 @@ wrap_render_process_handler! {
             let Some(context) = context else { return };
             let Some(global) = context.global() else { return };
 
-            let mut handler = NotifyHandler::new();
-            let name = CefString::from("__dockNotify");
-            let Some(mut func) = v8_value_create_function(Some(&name), Some(&mut handler)) else {
-                return;
-            };
-            let set = global.set_value_bykey(Some(&name), Some(&mut func), V8Propertyattribute::default());
-
-            let mut retval = None;
-            let mut exception = None;
-            let ok = context.eval(
-                Some(&CefString::from(NOTIFICATION_SHIM)),
-                Some(&CefString::from("dock://shims/notification.js")),
-                1,
-                Some(&mut retval),
-                Some(&mut exception),
-            );
-            let mut brand_exception = None;
-            context.eval(
-                Some(&CefString::from(BRAND_SHIM)),
-                Some(&CefString::from("dock://shims/brand.js")),
-                1,
-                Some(&mut None),
-                Some(&mut brand_exception),
-            );
-            if let Some(e) = brand_exception {
-                eprintln!("dock-web: brand shim failed: {}", CefString::from(&e.message()));
+            for (name, message, args) in [("__dockNotify", MSG_NOTIFY, 5), ("__dockShare", MSG_SHARE, 1)] {
+                let mut handler = ForwardHandler::new(message, args);
+                let name = CefString::from(name);
+                let installed = v8_value_create_function(Some(&name), Some(&mut handler)).map(|mut func| {
+                    global.set_value_bykey(Some(&name), Some(&mut func), V8Propertyattribute::default())
+                });
+                if installed != Some(1) {
+                    eprintln!("dock-web: could not install {name}");
+                }
             }
-            if exception.is_some() || set != 1 || ok != 1 {
-                let err = exception.map(|e| CefString::from(&e.message()).to_string());
-                eprintln!("dock-web: notification shim failed (set={set} eval={ok}): {err:?}");
+            for (file, source) in [
+                ("notification.js", NOTIFICATION_SHIM),
+                ("brand.js", BRAND_SHIM),
+                ("display_media.js", DISPLAY_MEDIA_SHIM),
+            ] {
+                let mut exception = None;
+                let ok = context.eval(
+                    Some(&CefString::from(source)),
+                    Some(&CefString::from(format!("dock://shims/{file}").as_str())),
+                    1,
+                    Some(&mut None),
+                    Some(&mut exception),
+                );
+                if ok != 1 || exception.is_some() {
+                    let err = exception.map(|e| CefString::from(&e.message()).to_string());
+                    eprintln!("dock-web: shim {file} failed: {err:?}");
+                }
             }
         }
     }
 }
 
+// Sends its first `args` string arguments to the browser process as `message`.
 wrap_v8_handler! {
-    struct NotifyHandler;
+    struct ForwardHandler {
+        message: &'static str,
+        args: usize,
+    }
 
     impl V8Handler {
         fn execute(
@@ -138,11 +142,11 @@ wrap_v8_handler! {
             let Some(frame) = v8_context_get_current_context().and_then(|c| c.frame()) else {
                 return 1;
             };
-            let Some(mut msg) = process_message_create(Some(&CefString::from(MSG_NOTIFY))) else {
+            let Some(mut msg) = process_message_create(Some(&CefString::from(self.message))) else {
                 return 1;
             };
             if let Some(list) = msg.argument_list() {
-                for i in 0..5 {
+                for i in 0..self.args {
                     list.set_string(i, Some(&CefString::from(arg(i).as_str())));
                 }
             }

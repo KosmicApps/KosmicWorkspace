@@ -7,7 +7,7 @@
 use cef::*;
 use cosmic::iced::{Rectangle, mouse::Interaction};
 
-use crate::renderer::MSG_NOTIFY;
+use crate::renderer::{MSG_NOTIFY, MSG_SHARE};
 use crate::surface::Region;
 use crate::view::{SharedRef, WebEvent};
 
@@ -75,11 +75,16 @@ wrap_client! {
             message: Option<&mut ProcessMessage>,
         ) -> ::std::os::raw::c_int {
             let Some(message) = message else { return 0 };
-            if CefString::from(&message.name()).to_string() != MSG_NOTIFY {
+            let name = CefString::from(&message.name()).to_string();
+            if name != MSG_NOTIFY && name != MSG_SHARE {
                 return 0;
             }
             let Some(args) = message.argument_list() else { return 1 };
             let arg = |i| CefString::from(&args.string(i)).to_string();
+            if name == MSG_SHARE {
+                push(&self.shared, WebEvent::ShareRequested { id: arg(0) });
+                return 1;
+            }
             push(&self.shared, WebEvent::Notification {
                 id: arg(0),
                 title: arg(1),

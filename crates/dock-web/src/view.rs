@@ -28,6 +28,16 @@ pub enum WebEvent {
     /// Camera/microphone access started or stopped.
     MediaAccess { video: bool, audio: bool },
     Console(String),
+    /// The page asked to share the screen. Ask the user what to share and answer
+    /// with [`WebView::share_chosen`]; the page waits until then.
+    ShareRequested { id: String },
+}
+
+/// What the user chose to share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareKind {
+    Screen,
+    Window,
 }
 
 /// State shared between a [`WebView`] and its CEF handlers.
@@ -229,6 +239,20 @@ impl WebView {
         if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
             self.execute_js(&format!("window.__dockNotificationClick && window.__dockNotificationClick({id})"));
         }
+    }
+
+    /// Answers a [`WebEvent::ShareRequested`]: `None` means cancelled. COSMIC's
+    /// picker then asks which screen or window.
+    pub fn share_chosen(&self, id: &str, kind: Option<ShareKind>) {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return;
+        }
+        let kind = match kind {
+            Some(ShareKind::Screen) => "screen",
+            Some(ShareKind::Window) => "window",
+            None => "",
+        };
+        self.execute_js(&format!("window.__dockShareChosen && window.__dockShareChosen({id}, '{kind}')"));
     }
 
     pub fn close(&self) {

@@ -22,4 +22,4 @@ pub mod widget;
 
 pub use input::InputEvent;
 pub use surface::{Surface, frames_uploaded};
-pub use view::{WebEvent, WebView};
+pub use view::{ShareKind, WebEvent, WebView};

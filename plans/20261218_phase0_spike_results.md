@@ -26,7 +26,9 @@
 8. Meet works (18 Dec): you joined a call with the C920 camera and mic. Meet opens and closes the camera several times while joining, which is normal. Two harmless-looking `compound_image_backing ... kMemory` GPU errors appeared once video started.
 9. Tests must never use the real camera or mic, or kill the spike while they stream. A test run did both just before the C920 dropped off USB and needed replugging. Automated runs use `--use-fake-device-for-media-stream` and the `DOCK_SPIKE_PROFILE=automation` profile.
 10. **Screen sharing needs two things on Wayland.** (a) `enable-features=WebRTCPipeWireCapturer`, otherwise WebRTC uses the X11 capturer and shares nothing. (b) `engine::pump` must also run GLib's default main context. WebRTC's portal client uses GDBus callbacks that only fire there, and with CEF's external message pump nothing ran them, so the share started with no picker and every frame failed. Both verified: the portal session starts and waits on COSMIC's picker.
-11. Cookies currently live in `~/.cache/dock-spike/`. The real app should keep profiles in `~/.local/share` so a cache clean doesn't sign you out.
+11. **Choosing screen or window.** CEF turns every `getDisplayMedia` into `screen:-1:0`, so COSMIC's picker only lists monitors. `shims/display_media.js` replaces `getDisplayMedia`: it asks Dock (process message `dock.share`, `WebEvent::ShareRequested`), the user picks "Entire screen" or "A window", and the shim requests a `screen:-1:0` or `window:-1:0` desktop source, which CEF passes through to the portal. Cancel rejects with `NotAllowedError`. System audio is not shared, since it would feed the call's own audio back in. The patch retries on the next task because `MediaDevices`, like `Notification`, arrives after `OnContextCreated`.
+12. **Known gap:** while a portal picker is open, quitting the spike waits until the picker closes.
+13. Cookies currently live in `~/.cache/dock-spike/`. The real app should keep profiles in `~/.local/share` so a cache clean doesn't sign you out.
 
 ## Still to check by hand (needs you at the keyboard)
 Run `just spike` (first time: `just cef` if `~/.local/share/cef` is missing). Report what fails.
@@ -37,7 +39,8 @@ Run `just spike` (first time: `just cef` if `~/.local/share/cef` is missing). Re
 - [ ] WhatsApp preset: loads past "browser not supported", the QR code shows, and linking works.
 - [ ] Google sign-in preset: a Workspace account and a personal account. Watch for "This browser or app may not be secure".
 - [x] Meet preset: join a test call with camera and mic.
-- [ ] Meet: screen share inside a call, and how smooth the video looks.
+- [x] Meet: video is smooth; sharing a screen works.
+- [ ] Meet: sharing a single window, via the spike's screen-or-window bar.
 - [ ] Resize the window and move it to another monitor with a different scale: the page stays sharp and the right size.
 - [ ] Watch `fps painted` while scrolling a long page: is it smooth?
 

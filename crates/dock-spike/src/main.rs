@@ -15,7 +15,7 @@ use cosmic::app::{Core, Settings};
 use cosmic::iced::{self, Length, Subscription, mouse};
 use cosmic::widget::{self, button, text, text_input};
 use cosmic::{Application, Element, Task};
-use dock_web::{InputEvent, WebEvent, WebView, engine, widget::web_view};
+use dock_web::{InputEvent, ShareKind, WebEvent, WebView, engine, widget::web_view};
 
 const TEST_PAGE: &str = include_str!("test-page.html");
 const LOG_LINES: usize = 6;
@@ -143,6 +143,8 @@ enum Message {
     OsScale(f32),
     NotificationClicked(String),
     Diagnose,
+    /// Answer to the page's screen-share request.
+    Share(Option<ShareKind>),
     Nothing,
 }
 
@@ -163,6 +165,8 @@ struct Spike {
     scale_known: bool,
     uploads_seen: u64,
     sites_allowed: bool,
+    /// Screen-share request waiting for the user to pick screen or window.
+    share_request: Option<String>,
 }
 
 impl Spike {
@@ -204,6 +208,13 @@ impl Spike {
             }
             WebEvent::PermissionGranted { origin, what } => self.log(format!("[permission] {origin}: {what}")),
             WebEvent::MediaAccess { video, audio } => self.log(format!("[media] video={video} audio={audio}")),
+            WebEvent::ShareRequested { id } => {
+                self.log("[share] page asked to share: choose screen or window".into());
+                // A newer request replaces an unanswered one, which is cancelled.
+                if let (Some(old), Some(v)) = (self.share_request.replace(id), &self.view) {
+                    v.share_chosen(&old, None);
+                }
+            }
             WebEvent::Console(line) => {
                 let lower = line.to_lowercase();
                 if line.contains("[dock-diag]") {
@@ -276,6 +287,7 @@ impl Application for Spike {
             scale_known: false,
             uploads_seen: 0,
             sites_allowed: false,
+            share_request: None,
         };
         (spike, task)
     }
@@ -383,6 +395,14 @@ impl Application for Spike {
                     return iced::window::gain_focus(win);
                 }
             }
+            Message::Share(kind) => {
+                if let Some(id) = self.share_request.take() {
+                    self.log(format!("[share] chose {kind:?}"));
+                    if let Some(v) = &self.view {
+                        v.share_chosen(&id, kind);
+                    }
+                }
+            }
             Message::Diagnose => {
                 self.log("[diag] running media checks in the page; see the terminal".into());
                 if let Some(v) = &self.view {
@@ -440,10 +460,19 @@ impl Application for Spike {
             log = log.push(text::caption(line.as_str()));
         }
 
-        widget::column::with_capacity(3)
+        widget::column::with_capacity(4)
             .spacing(8)
             .padding(8)
             .push(toolbar)
+            .push_maybe(self.share_request.as_ref().map(|_| {
+                widget::row::with_capacity(4)
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center)
+                    .push(text::heading("Share your screen:"))
+                    .push(button::suggested("Entire screen").on_press(Message::Share(Some(ShareKind::Screen))))
+                    .push(button::suggested("A window").on_press(Message::Share(Some(ShareKind::Window))))
+                    .push(button::standard("Cancel").on_press(Message::Share(None)))
+            }))
             .push(widget::container(page).width(Length::Fill).height(Length::Fill))
             .push(log)
             .into()
