@@ -120,6 +120,23 @@ impl WebView {
         self.browser()?.host()
     }
 
+    /// Records camera, microphone and notification permission as allowed for
+    /// `origin` (e.g. `https://meet.google.com`), so the page's permission checks say
+    /// "granted". Sites like Meet otherwise wait for Chrome's own permission bubble,
+    /// which an embedded browser never shows. Call once [`is_created`](Self::is_created).
+    pub fn allow_site(&self, origin: &str) -> bool {
+        let Some(context) = self.host().and_then(|h| h.request_context()) else { return false };
+        let url = CefString::from(origin);
+        for kind in [
+            ContentSettingTypes::MEDIASTREAM_CAMERA,
+            ContentSettingTypes::MEDIASTREAM_MIC,
+            ContentSettingTypes::NOTIFICATIONS,
+        ] {
+            context.set_content_setting(Some(&url), Some(&url), kind, ContentSettingValues::ALLOW);
+        }
+        true
+    }
+
     /// Whether the browser exists yet.
     pub fn is_created(&self) -> bool {
         self.shared.borrow().browser.is_some()

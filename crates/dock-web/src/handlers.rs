@@ -351,7 +351,7 @@ wrap_permission_handler! {
         // replaces this with per-app rules.
         fn on_request_media_access_permission(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
             requesting_origin: Option<&CefString>,
             requested_permissions: u32,
@@ -359,6 +359,15 @@ wrap_permission_handler! {
         ) -> ::std::os::raw::c_int {
             let Some(callback) = callback else { return 0 };
             callback.cont(requested_permissions);
+            // Remember it, so the site's permission checks report "granted" from now on.
+            let context = browser.and_then(|b| b.host()).and_then(|h| h.request_context());
+            if let (Some(context), Some(origin)) = (context, requesting_origin) {
+                for (bit, kind) in [(1, ContentSettingTypes::MEDIASTREAM_MIC), (2, ContentSettingTypes::MEDIASTREAM_CAMERA)] {
+                    if requested_permissions & bit != 0 {
+                        context.set_content_setting(Some(origin), Some(origin), kind, ContentSettingValues::ALLOW);
+                    }
+                }
+            }
             push(&self.shared, WebEvent::PermissionGranted {
                 origin: string(requesting_origin),
                 what: format!("media {}", media_names(requested_permissions)),

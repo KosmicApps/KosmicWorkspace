@@ -5,6 +5,7 @@
 //!
 //! Debugging aids: `DOCK_SPIKE_DUMP=frame.ppm` saves the page's frame 5 s after start,
 //! and `DOCK_SPIKE_EVAL='js'` runs a script in the page at that moment.
+//! `DOCK_SPIKE_PROFILE=name` uses a separate profile (cookies, sign-ins).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -18,6 +19,11 @@ use dock_web::{InputEvent, WebEvent, WebView, engine, widget::web_view};
 
 const TEST_PAGE: &str = include_str!("test-page.html");
 const LOG_LINES: usize = 6;
+
+/// Sites given camera, microphone and notifications up front (Phase 2 makes this a
+/// per-app setting).
+const TRUSTED_SITES: &[&str] =
+    &["https://meet.google.com", "https://app.slack.com", "https://web.whatsapp.com", "https://mail.google.com"];
 
 const PRESETS: &[(&str, &str)] = &[
     ("WhatsApp", "https://web.whatsapp.com"),
@@ -74,7 +80,11 @@ fn main() {
             .unwrap_or_else(|| format!("file://{}", test_page.display())),
         test_url: format!("file://{}", test_page.display()),
         // Chrome requires profiles to be direct children of the root cache folder.
-        profile: root.join("profile-default"),
+        // DOCK_SPIKE_PROFILE picks another one (automated runs use a signed-out one).
+        profile: root.join(format!(
+            "profile-{}",
+            std::env::var("DOCK_SPIKE_PROFILE").unwrap_or_else(|_| "default".into())
+        )),
     };
 
     let settings = Settings::default().size(iced::Size::new(1200.0, 860.0));
@@ -130,6 +140,7 @@ struct Spike {
     dumped: bool,
     scale_known: bool,
     uploads_seen: u64,
+    sites_allowed: bool,
 }
 
 impl Spike {
@@ -230,6 +241,7 @@ impl Application for Spike {
             dumped: false,
             scale_known: false,
             uploads_seen: 0,
+            sites_allowed: false,
         };
         (spike, task)
     }
@@ -248,6 +260,12 @@ impl Application for Spike {
                         // Don't retry every tick.
                         self.scale_known = false;
                     }
+                }
+                let Some(view) = &self.view else { return Task::none() };
+                if !self.sites_allowed && view.is_created() {
+                    self.sites_allowed = TRUSTED_SITES.iter().all(|site| view.allow_site(site));
+                    let ok = self.sites_allowed;
+                    self.log(format!("[permission] camera/mic/notifications allowed for {} sites: {ok}", TRUSTED_SITES.len()));
                 }
                 let Some(view) = &self.view else { return Task::none() };
                 // DOCK_SPIKE_DUMP=file.ppm saves the frame 5 s in, for checking rendering
