@@ -11,6 +11,7 @@
 //! Everything here runs on the main thread: the app calls [`engine::pump`] from its
 //! update loop, and CEF runs its callbacks during that call.
 
+mod brand;
 pub mod engine;
 mod handlers;
 pub mod input;

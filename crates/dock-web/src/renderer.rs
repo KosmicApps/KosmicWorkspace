@@ -8,6 +8,7 @@ use cef::*;
 pub(crate) const MSG_NOTIFY: &str = "dock.notify";
 
 const NOTIFICATION_SHIM: &str = include_str!("shims/notification.js");
+const BRAND_SHIM: &str = include_str!("shims/brand.js");
 
 pub(crate) fn app(extra_switches: Vec<String>) -> cef::App {
     DockApp::new(extra_switches)
@@ -96,6 +97,17 @@ wrap_render_process_handler! {
                 Some(&mut retval),
                 Some(&mut exception),
             );
+            let mut brand_exception = None;
+            context.eval(
+                Some(&CefString::from(BRAND_SHIM)),
+                Some(&CefString::from("dock://shims/brand.js")),
+                1,
+                Some(&mut None),
+                Some(&mut brand_exception),
+            );
+            if let Some(e) = brand_exception {
+                eprintln!("dock-web: brand shim failed: {}", CefString::from(&e.message()));
+            }
             if exception.is_some() || set != 1 || ok != 1 {
                 let err = exception.map(|e| CefString::from(&e.message()).to_string());
                 eprintln!("dock-web: notification shim failed (set={set} eval={ok}): {err:?}");

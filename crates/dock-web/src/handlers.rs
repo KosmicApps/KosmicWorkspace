@@ -1,6 +1,9 @@
 //! CEF callbacks for one browser. They run on CEF's UI thread (the main thread) and
 //! only record what happened in [`Shared`](crate::view::Shared).
 
+// The wrap_* macros generate constructors taking one argument per field.
+#![allow(clippy::too_many_arguments)]
+
 use cef::*;
 use cosmic::iced::{Rectangle, mouse::Interaction};
 
@@ -16,6 +19,7 @@ pub(crate) fn client(shared: SharedRef) -> Client {
         DockLoadHandler::new(shared.clone()),
         DockPermissionHandler::new(shared.clone()),
         DockJsdialogHandler::new(),
+        DockRequestHandler::new(DockResourceRequestHandler::new()),
         shared,
     )
 }
@@ -36,6 +40,7 @@ wrap_client! {
         load: LoadHandler,
         permission: PermissionHandler,
         jsdialog: JsdialogHandler,
+        request: RequestHandler,
         shared: SharedRef,
     }
 
@@ -57,6 +62,9 @@ wrap_client! {
         }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
             Some(self.jsdialog.clone())
+        }
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(self.request.clone())
         }
 
         fn on_process_message_received(
@@ -436,6 +444,55 @@ wrap_jsdialog_handler! {
                 }
                 None => 0,
             }
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct DockRequestHandler {
+        resource: ResourceRequestHandler,
+    }
+
+    impl RequestHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            Some(self.resource.clone())
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    struct DockResourceRequestHandler;
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            if let Some(request) = request {
+                for name in crate::brand::HEADERS {
+                    let name = CefString::from(*name);
+                    let value = CefString::from(&request.header_by_name(Some(&name))).to_string();
+                    if let Some(value) = crate::brand::with_chrome(&value) {
+                        request.set_header_by_name(Some(&name), Some(&CefString::from(value.as_str())), 1);
+                        if std::env::var_os("DOCK_BRAND_DEBUG").is_some() {
+                            eprintln!("[brand] {} {name}: {value}", CefString::from(&request.url()));
+                        }
+                    }
+                }
+            }
+            ReturnValue::CONTINUE
         }
     }
 }
