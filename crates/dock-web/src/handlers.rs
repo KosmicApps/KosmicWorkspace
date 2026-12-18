@@ -1,0 +1,420 @@
+//! CEF callbacks for one browser. They run on CEF's UI thread (the main thread) and
+//! only record what happened in [`Shared`](crate::view::Shared).
+
+use cef::*;
+use cosmic::iced::{Rectangle, mouse::Interaction};
+
+use crate::renderer::MSG_NOTIFY;
+use crate::view::{Pixels, SharedRef, WebEvent};
+
+pub(crate) fn client(shared: SharedRef) -> Client {
+    DockClient::new(
+        DockRenderHandler::new(shared.clone()),
+        DockDisplayHandler::new(shared.clone()),
+        DockLifeSpanHandler::new(shared.clone()),
+        DockLoadHandler::new(shared.clone()),
+        DockPermissionHandler::new(shared.clone()),
+        DockJsdialogHandler::new(),
+        shared,
+    )
+}
+
+fn string(s: Option<&CefString>) -> String {
+    s.map(|s| s.to_string()).unwrap_or_default()
+}
+
+fn push(shared: &SharedRef, event: WebEvent) {
+    shared.borrow_mut().events.push(event);
+}
+
+wrap_client! {
+    struct DockClient {
+        render: RenderHandler,
+        display: DisplayHandler,
+        life_span: LifeSpanHandler,
+        load: LoadHandler,
+        permission: PermissionHandler,
+        jsdialog: JsdialogHandler,
+        shared: SharedRef,
+    }
+
+    impl Client {
+        fn render_handler(&self) -> Option<RenderHandler> {
+            Some(self.render.clone())
+        }
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(self.display.clone())
+        }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(self.life_span.clone())
+        }
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(self.load.clone())
+        }
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(self.permission.clone())
+        }
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(self.jsdialog.clone())
+        }
+
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> ::std::os::raw::c_int {
+            let Some(message) = message else { return 0 };
+            if CefString::from(&message.name()).to_string() != MSG_NOTIFY {
+                return 0;
+            }
+            let Some(args) = message.argument_list() else { return 1 };
+            let arg = |i| CefString::from(&args.string(i)).to_string();
+            push(&self.shared, WebEvent::Notification {
+                id: arg(0),
+                title: arg(1),
+                body: arg(2),
+                icon: arg(3),
+                tag: arg(4),
+            });
+            1
+        }
+    }
+}
+
+wrap_render_handler! {
+    struct DockRenderHandler {
+        shared: SharedRef,
+    }
+
+    impl RenderHandler {
+        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
+            if let Some(rect) = rect {
+                let s = self.shared.borrow();
+                rect.x = 0;
+                rect.y = 0;
+                rect.width = s.width as _;
+                rect.height = s.height as _;
+            }
+        }
+
+        fn screen_info(
+            &self,
+            _browser: Option<&mut Browser>,
+            screen_info: Option<&mut ScreenInfo>,
+        ) -> ::std::os::raw::c_int {
+            let Some(info) = screen_info else { return 0 };
+            let s = self.shared.borrow();
+            info.device_scale_factor = s.scale;
+            let rect = Rect { x: 0, y: 0, width: s.width as _, height: s.height as _ };
+            info.rect = rect.clone();
+            info.available_rect = rect;
+            1
+        }
+
+        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
+            let mut s = self.shared.borrow_mut();
+            if show == 0 {
+                s.popup_rect = None;
+                s.popup = None;
+                s.dirty = true;
+            }
+        }
+
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            if let Some(rect) = rect {
+                self.shared.borrow_mut().popup_rect = Some(rect.clone());
+            }
+        }
+
+        fn on_paint(
+            &self,
+            _browser: Option<&mut Browser>,
+            type_: PaintElementType,
+            _dirty_rects: Option<&[Rect]>,
+            buffer: *const u8,
+            width: ::std::os::raw::c_int,
+            height: ::std::os::raw::c_int,
+        ) {
+            if buffer.is_null() || width <= 0 || height <= 0 {
+                return;
+            }
+            let len = width as usize * height as usize * 4;
+            // SAFETY: CEF passes a BGRA buffer of width × height pixels that stays
+            // valid for the duration of this call.
+            let bgra = unsafe { std::slice::from_raw_parts(buffer, len) };
+            let mut rgba = Vec::with_capacity(len);
+            for px in bgra.as_chunks::<4>().0 {
+                rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+            let pixels = Pixels { width: width as u32, height: height as u32, rgba };
+            let mut s = self.shared.borrow_mut();
+            if type_ == PaintElementType::POPUP {
+                s.popup = Some(pixels);
+            } else {
+                s.view = Some(pixels);
+                s.frames_painted += 1;
+            }
+            s.dirty = true;
+        }
+
+        fn on_ime_composition_range_changed(
+            &self,
+            _browser: Option<&mut Browser>,
+            _selected_range: Option<&cef::Range>,
+            character_bounds: Option<&[Rect]>,
+        ) {
+            if let Some(r) = character_bounds.and_then(|b| b.last()) {
+                self.shared.borrow_mut().ime_caret = Some(Rectangle {
+                    x: (r.x + r.width) as f32,
+                    y: r.y as f32,
+                    width: 1.0,
+                    height: r.height.max(1) as f32,
+                });
+            }
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct DockDisplayHandler {
+        shared: SharedRef,
+    }
+
+    impl DisplayHandler {
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            push(&self.shared, WebEvent::TitleChanged(string(title)));
+        }
+
+        fn on_address_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            url: Option<&CefString>,
+        ) {
+            if frame.is_some_and(|f| f.is_main() == 1) {
+                push(&self.shared, WebEvent::AddressChanged(string(url)));
+            }
+        }
+
+        fn on_cursor_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            _cursor: ::std::os::raw::c_ulong,
+            type_: CursorType,
+            _custom_cursor_info: Option<&CursorInfo>,
+        ) -> ::std::os::raw::c_int {
+            self.shared.borrow_mut().cursor = interaction(type_);
+            1
+        }
+
+        fn on_console_message(
+            &self,
+            _browser: Option<&mut Browser>,
+            _level: LogSeverity,
+            message: Option<&CefString>,
+            source: Option<&CefString>,
+            line: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            push(&self.shared, WebEvent::Console(format!("{}:{line}: {}", string(source), string(message))));
+            0
+        }
+
+        fn on_media_access_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            has_video_access: ::std::os::raw::c_int,
+            has_audio_access: ::std::os::raw::c_int,
+        ) {
+            push(&self.shared, WebEvent::MediaAccess { video: has_video_access == 1, audio: has_audio_access == 1 });
+        }
+    }
+}
+
+fn interaction(cursor: CursorType) -> Interaction {
+    match cursor {
+        CursorType::HAND => Interaction::Pointer,
+        CursorType::IBEAM => Interaction::Text,
+        CursorType::CROSS => Interaction::Crosshair,
+        CursorType::WAIT => Interaction::Wait,
+        CursorType::HELP => Interaction::Help,
+        CursorType::EASTRESIZE | CursorType::WESTRESIZE | CursorType::EASTWESTRESIZE => Interaction::ResizingHorizontally,
+        CursorType::COLUMNRESIZE => Interaction::ResizingColumn,
+        CursorType::NORTHRESIZE | CursorType::SOUTHRESIZE | CursorType::NORTHSOUTHRESIZE => Interaction::ResizingVertically,
+        CursorType::ROWRESIZE => Interaction::ResizingRow,
+        CursorType::NORTHEASTRESIZE | CursorType::SOUTHWESTRESIZE | CursorType::NORTHEASTSOUTHWESTRESIZE => {
+            Interaction::ResizingDiagonallyUp
+        }
+        CursorType::NORTHWESTRESIZE | CursorType::SOUTHEASTRESIZE | CursorType::NORTHWESTSOUTHEASTRESIZE => {
+            Interaction::ResizingDiagonallyDown
+        }
+        CursorType::MOVE => Interaction::Move,
+        CursorType::NOTALLOWED => Interaction::NotAllowed,
+        CursorType::NODROP => Interaction::NoDrop,
+        CursorType::GRAB => Interaction::Grab,
+        CursorType::GRABBING => Interaction::Grabbing,
+        CursorType::ZOOMIN => Interaction::ZoomIn,
+        CursorType::ZOOMOUT => Interaction::ZoomOut,
+        CursorType::CELL => Interaction::Cell,
+        CursorType::ALIAS => Interaction::Alias,
+        CursorType::COPY => Interaction::Copy,
+        CursorType::PROGRESS => Interaction::Progress,
+        CursorType::CONTEXTMENU => Interaction::ContextMenu,
+        CursorType::NONE => Interaction::Hidden,
+        _ => Interaction::Idle,
+    }
+}
+
+wrap_life_span_handler! {
+    struct DockLifeSpanHandler {
+        shared: SharedRef,
+    }
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            let Some(browser) = browser else { return };
+            let close = {
+                let mut s = self.shared.borrow_mut();
+                s.browser = Some(browser.clone());
+                s.close_when_created
+            };
+            if close && let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+        }
+
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            self.shared.borrow_mut().browser = None;
+        }
+
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: ::std::os::raw::c_int,
+            target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            _target_disposition: WindowOpenDisposition,
+            user_gesture: ::std::os::raw::c_int,
+            _popup_features: Option<&PopupFeatures>,
+            _window_info: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            push(&self.shared, WebEvent::OpenRequested { url: string(target_url), user_gesture: user_gesture == 1 });
+            // Cancel: the app decides where it goes.
+            1
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct DockLoadHandler {
+        shared: SharedRef,
+    }
+
+    impl LoadHandler {
+        fn on_loading_state_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            is_loading: ::std::os::raw::c_int,
+            _can_go_back: ::std::os::raw::c_int,
+            _can_go_forward: ::std::os::raw::c_int,
+        ) {
+            push(&self.shared, WebEvent::LoadingChanged(is_loading == 1));
+        }
+    }
+}
+
+wrap_permission_handler! {
+    struct DockPermissionHandler {
+        shared: SharedRef,
+    }
+
+    impl PermissionHandler {
+        // Phase 0 grants everything and logs it, to see what sites ask for. Phase 2
+        // replaces this with per-app rules.
+        fn on_request_media_access_permission(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut MediaAccessCallback>,
+        ) -> ::std::os::raw::c_int {
+            let Some(callback) = callback else { return 0 };
+            callback.cont(requested_permissions);
+            push(&self.shared, WebEvent::PermissionGranted {
+                origin: string(requesting_origin),
+                what: format!("media {}", media_names(requested_permissions)),
+            });
+            1
+        }
+
+        fn on_show_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            _prompt_id: u64,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut PermissionPromptCallback>,
+        ) -> ::std::os::raw::c_int {
+            let Some(callback) = callback else { return 0 };
+            callback.cont(PermissionRequestResult::ACCEPT);
+            push(&self.shared, WebEvent::PermissionGranted {
+                origin: string(requesting_origin),
+                what: format!("prompt 0x{requested_permissions:x}"),
+            });
+            1
+        }
+    }
+}
+
+fn media_names(bits: u32) -> String {
+    let names = [(1, "mic"), (2, "camera"), (4, "desktop-audio"), (8, "screen")];
+    let list: Vec<_> = names.iter().filter(|(b, _)| bits & b != 0).map(|(_, n)| *n).collect();
+    list.join("+")
+}
+
+wrap_jsdialog_handler! {
+    struct DockJsdialogHandler;
+
+    impl JsdialogHandler {
+        // No dialog UI yet: alert/confirm/prompt are suppressed (confirm answers
+        // "cancel"), and "leave page?" prompts let the page go.
+        fn on_jsdialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            _origin_url: Option<&CefString>,
+            _dialog_type: JsdialogType,
+            _message_text: Option<&CefString>,
+            _default_prompt_text: Option<&CefString>,
+            _callback: Option<&mut JsdialogCallback>,
+            suppress_message: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            if let Some(suppress) = suppress_message {
+                *suppress = 1;
+            }
+            0
+        }
+
+        fn on_before_unload_dialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            _message_text: Option<&CefString>,
+            _is_reload: ::std::os::raw::c_int,
+            callback: Option<&mut JsdialogCallback>,
+        ) -> ::std::os::raw::c_int {
+            match callback {
+                Some(callback) => {
+                    callback.cont(1, None);
+                    1
+                }
+                None => 0,
+            }
+        }
+    }
+}

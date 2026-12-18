@@ -1,0 +1,11 @@
+[package]
+name = "dock-web"
+description = "CEF (Chromium Embedded Framework) rendered off-screen into libcosmic/iced"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cef.workspace = true
+libcosmic.workspace = true
+tracing.workspace = true

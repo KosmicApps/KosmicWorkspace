@@ -1,0 +1,17 @@
+[package]
+name = "dock-spike"
+description = "Phase 0: one libcosmic window showing a web app through off-screen CEF"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dock-web = { path = "../dock-web" }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tokio = { version = "1", features = ["process", "time"] }
+
+[dependencies.libcosmic]
+workspace = true
+features = ["winit", "tokio", "wayland", "wgpu", "multi-window"]

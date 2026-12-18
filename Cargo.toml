@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/dock-web", "crates/dock-spike"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+# Pinned to the same libcosmic revision as CosmicMail so the two share a checkout.
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", rev = "be7937d5c2495d002311709d0e68c3f8f845265a", default-features = false }
+cef = "=158.1.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Dock spike test page</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 24px; max-width: 900px; }
+  section { border: 1px solid #ccc; border-radius: 8px; padding: 12px 16px; margin: 12px 0; }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  button { margin: 4px 6px 4px 0; }
+  video { width: 320px; background: #222; border-radius: 6px; margin-right: 8px; }
+  #log { font: 12px monospace; white-space: pre-wrap; background: #f4f4f4; padding: 8px; min-height: 60px; }
+  .hover:hover { background: #def; cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>Dock spike: checks</h1>
+<p>Device pixel ratio: <b id="dpr"></b> · Viewport: <b id="vp"></b> · Secure context: <b id="secure"></b> · Notification: <b id="perm2"></b></p>
+
+<section>
+  <h2>1. Typing, IME, clipboard, selection</h2>
+  <input id="text" placeholder="Type here (try accents, emoji, an IME)" size="50"><br>
+  <textarea rows="3" cols="60" placeholder="Enter for new lines, Ctrl+A / Ctrl+C / Ctrl+V, Shift+arrows, double/triple click"></textarea>
+  <div id="keys" style="font: 12px monospace"></div>
+</section>
+
+<section>
+  <h2>2. Pointer, scrolling, dropdowns</h2>
+  <span class="hover">Hover me (hand cursor)</span> ·
+  <select><option>Dropdown one</option><option>Two</option><option>Three</option></select> ·
+  <a href="https://example.com" target="_blank">target=_blank link</a> ·
+  <button onclick="window.open('https://example.org')">window.open()</button>
+  <div style="height: 120px; overflow: auto; border: 1px dashed #aaa; margin-top: 8px">
+    <div style="height: 600px; background: linear-gradient(#fff, #9cf)">Scroll inside this box</div>
+  </div>
+</section>
+
+<section>
+  <h2>3. Notifications</h2>
+  <button onclick="notify()">Show a notification</button>
+  Permission: <b id="perm"></b>
+</section>
+
+<section>
+  <h2>4. Camera, microphone, screen share</h2>
+  <button onclick="media({ video: true, audio: true }, 'cam')">Camera + mic</button>
+  <button onclick="screen()">Share screen</button>
+  <button onclick="stopAll()">Stop</button><br>
+  <video id="cam" autoplay muted playsinline></video><video id="scr" autoplay muted playsinline></video>
+</section>
+
+<section>
+  <h2>5. Dialogs</h2>
+  <button onclick="alert('alert()')">alert()</button>
+  <button onclick="log('confirm → ' + confirm('confirm()'))">confirm()</button>
+  <input type="file">
+</section>
+
+<div id="log"></div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const log = (m) => { $('log').textContent += m + '\n'; console.log(m); };
+  const sizes = () => {
+    $('dpr').textContent = devicePixelRatio;
+    $('vp').textContent = innerWidth + '×' + innerHeight;
+  };
+  sizes();
+  addEventListener('resize', sizes);
+  $('secure').textContent = isSecureContext;
+  $('perm').textContent = $('perm2').textContent = window.Notification ? Notification.permission : 'no Notification API';
+  $('text').addEventListener('keydown', (e) => {
+    $('keys').textContent = `keydown key=${JSON.stringify(e.key)} code=${e.code} keyCode=${e.keyCode} ctrl=${e.ctrlKey} shift=${e.shiftKey}`;
+  });
+  $('text').addEventListener('compositionupdate', (e) => log('composition: ' + e.data));
+
+  function notify() {
+    const n = new Notification('Dock spike', { body: 'Click me to come back to this page', tag: 'spike' });
+    n.onclick = () => log('notification clicked (onclick)');
+    n.addEventListener('show', () => log('notification shown'));
+  }
+
+  const streams = [];
+  async function media(constraints, el) {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia(constraints);
+      streams.push(s);
+      $(el).srcObject = s;
+      log('getUserMedia ok: ' + s.getTracks().map((t) => t.kind + ':' + t.label).join(', '));
+    } catch (e) { log('getUserMedia failed: ' + e.name + ': ' + e.message); }
+  }
+  async function screen() {
+    try {
+      const s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      streams.push(s);
+      $('scr').srcObject = s;
+      log('getDisplayMedia ok: ' + s.getVideoTracks()[0].label);
+    } catch (e) { log('getDisplayMedia failed: ' + e.name + ': ' + e.message); }
+  }
+  function stopAll() {
+    streams.splice(0).forEach((s) => s.getTracks().forEach((t) => t.stop()));
+    log('stopped');
+  }
+</script>
+</body>
+</html>

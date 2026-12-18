@@ -1,0 +1,43 @@
+# Phase 0 spike: CEF off-screen in libcosmic — results
+
+## What was built
+- `crates/dock-web`: CEF 158 (Chromium 158) via the `cef` crate, rendered off-screen. The app pumps CEF from its update loop on the main thread, so every CEF callback runs on the main thread and only records state. Frames are BGRA buffers copied to RGBA and drawn as an iced image (software path, no GPU texture sharing yet).
+- `widget::web_view`: draws the frame and forwards mouse (move, buttons, click counts, wheel, drag outside the view), keyboard (Windows key codes and XKB codes, layout-aware letters, CHAR events for text) and IME (preedit and commit) to CEF. The mouse pointer follows the page's cursor.
+- Notification shim (renderer process, V8): replaces `window.Notification` and `permissions.query('notifications')`, sends to the browser process, and clicks fire the page's own `onclick`.
+- Permissions: everything granted and logged (spike only). Popups are loaded in place. JS dialogs are suppressed.
+- `crates/dock-spike`: a window with a URL bar, presets (WhatsApp, Google sign-in, Gmail, Meet, Slack), a local test page, zoom, and a status/log area. Notifications go out through `notify-send --wait`; clicking one fires the page's handler and asks for window focus.
+
+## Verified so far (automated runs)
+- CEF starts inside the libcosmic process and its helper processes run from the same binary. It paints into the window and the test page renders correctly.
+- The notification shim is installed before page scripts: the page reports `Notification.permission === "granted"`.
+- HiDPI works with the headless Ozone backend: a frame at 1.5× is 1763 px wide for a 1175 px view.
+- Idle cost with one page: about 6% of one core (almost all of it the 8 ms pump timer in the app process) and about 350 MB PSS across all processes.
+
+## Findings and decisions
+1. **Ozone backend: use `headless`.** Chromium's Wayland backend ignores the scale we give off-screen browsers, so pages render at 1× and are stretched (blurry). `headless` and `x11` both honour it. `headless` is the default; override with `DOCK_CEF_FLAGS="ozone-platform=x11"`.
+   - Consequence to check: with `headless`, the clipboard may not reach the system clipboard. If it doesn't, Phase 1 bridges it: Ctrl+C/X copies `on_text_selection_changed`'s text, Ctrl+V pastes from the libcosmic clipboard, and a shim covers `navigator.clipboard.writeText`.
+2. **Profiles must sit directly inside the root cache folder**, e.g. `<root>/profile-work`, not `<root>/profiles/work`. Chrome rejects deeper ones.
+3. **Create browsers asynchronously.** A new profile's request context loads in the background, so `create_browser_sync` fails until it's ready. `WebView` now uses async creation and keeps the browser from `on_after_created`.
+4. **`Notification` must be defined non-configurable.** Chrome installs secure-context interfaces after `OnContextCreated`, which replaced a normal definition.
+5. **COSMIC has no GlobalShortcuts portal** (`org.freedesktop.portal.GlobalShortcuts` is missing). Idea 5 falls back to COSMIC custom shortcuts that run `dock activate <id>`.
+6. Cookies currently live in `~/.cache/dock-spike/`. The real app should keep profiles in `~/.local/share` so a cache clean doesn't sign you out.
+
+## Still to check by hand (needs you at the keyboard)
+Run `just spike` (first time: `just cef` if `~/.local/share/cef` is missing). Report what fails.
+- [ ] Test page 1: typing, accents, emoji, an IME if you use one; Enter and Tab; Ctrl+A/C/V within the page; **copy in the page then paste in another app, and the other way round**; Shift+arrows; double/triple click.
+- [ ] Test page 2: hand cursor on hover; the `<select>` dropdown opens and is clickable; scrolling (wheel and touchpad); the two popup links load in place.
+- [ ] Test page 3: "Show a notification" shows a COSMIC notification; clicking it logs "notification clicked" and brings the window forward.
+- [ ] Test page 4: camera + mic preview; **Share screen opens the COSMIC portal picker and shows the shared screen**.
+- [ ] WhatsApp preset: loads past "browser not supported", the QR code shows, and linking works.
+- [ ] Google sign-in preset: a Workspace account and a personal account. Watch for "This browser or app may not be secure".
+- [ ] Meet preset: join a test call with camera and mic; try screen share inside Meet.
+- [ ] Resize the window and move it to another monitor with a different scale: the page stays sharp and the right size.
+- [ ] Watch `fps painted` while scrolling a long page: is it smooth?
+
+## Gate
+Go if the hand checks pass, or fail only on things with a known fix (clipboard bridge, popups, dialogs). Stop and re-plan if screen share or Google sign-in can't work off-screen, or scrolling isn't smooth enough after moving frames to the GPU.
+
+## Known gaps (expected, not failures)
+- Software frame path: each frame is copied and uploaded. The GPU path (`accelerated_osr`, dmabuf import into wgpu) comes after the gate, behind a check that CEF and libcosmic agree on the wgpu version.
+- The pump runs every 8 ms even when idle. Next step: use `on_schedule_message_pump_work` to pump only when CEF asks.
+- No context menu, file chooser (`<input type=file>` probably does nothing or fails), downloads, find, or JS dialogs yet: those are Phase 1 and 2.
