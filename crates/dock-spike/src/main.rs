@@ -20,6 +20,30 @@ use dock_web::{InputEvent, WebEvent, WebView, engine, widget::web_view};
 const TEST_PAGE: &str = include_str!("test-page.html");
 const LOG_LINES: usize = 6;
 
+/// Run in the current page by the "Diagnose media" button; results are console lines
+/// starting with `[dock-diag]`, which the spike logs.
+const DIAGNOSE_JS: &str = r#"(async () => {
+  const log = (m) => console.log('[dock-diag] ' + m);
+  try {
+    log('origin ' + location.origin + ' secure=' + isSecureContext + ' frames=' + window.frames.length);
+    for (const name of ['camera', 'microphone']) {
+      try { log('permission ' + name + '=' + (await navigator.permissions.query({ name })).state); }
+      catch (e) { log('permission ' + name + ' query failed: ' + e); }
+    }
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    log('devices ' + devices.length + ': ' + devices.map((d) => d.kind + '[' + (d.label || 'no label') + ']' + (d.deviceId ? '' : '(no id)')).join(', '));
+    const keys = Object.keys(localStorage).filter((k) => /device|camera|video|audio|mic/i.test(k));
+    log('saved-device keys: ' + (keys.join(', ') || 'none'));
+    for (const c of [{ video: true }, { audio: true }]) {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia(c);
+        log('getUserMedia ' + JSON.stringify(c) + ' OK: ' + s.getTracks().map((t) => t.kind + ':' + t.label + ':' + t.readyState).join(', '));
+        s.getTracks().forEach((t) => t.stop());
+      } catch (e) { log('getUserMedia ' + JSON.stringify(c) + ' FAILED: ' + e.name + ': ' + e.message); }
+    }
+  } catch (e) { log('diagnose failed: ' + e); }
+})();"#;
+
 /// Sites given camera, microphone and notifications up front (Phase 2 makes this a
 /// per-app setting).
 const TRUSTED_SITES: &[&str] =
@@ -121,6 +145,7 @@ enum Message {
     Zoom(f64),
     OsScale(f32),
     NotificationClicked(String),
+    Diagnose,
     Nothing,
 }
 
@@ -182,7 +207,19 @@ impl Spike {
             }
             WebEvent::PermissionGranted { origin, what } => self.log(format!("[permission] {origin}: {what}")),
             WebEvent::MediaAccess { video, audio } => self.log(format!("[media] video={video} audio={audio}")),
-            WebEvent::Console(line) => tracing::debug!("[console] {line}"),
+            WebEvent::Console(line) => {
+                let lower = line.to_lowercase();
+                if line.contains("[dock-diag]") {
+                    tracing::info!("{}", line.split_once("[dock-diag] ").map_or(line.as_str(), |(_, m)| m));
+                } else if ["getusermedia", "notfounderror", "notreadableerror", "overconstrained", "notallowederror", "mediadevices", "camera", "microphone"]
+                    .iter()
+                    .any(|k| lower.contains(k))
+                {
+                    tracing::info!("[console] {line}");
+                } else {
+                    tracing::debug!("[console] {line}");
+                }
+            }
         }
         Task::none()
     }
@@ -263,7 +300,12 @@ impl Application for Spike {
                 }
                 let Some(view) = &self.view else { return Task::none() };
                 if !self.sites_allowed && view.is_created() {
-                    self.sites_allowed = TRUSTED_SITES.iter().all(|site| view.allow_site(site));
+                    // DOCK_SPIKE_ALLOW="https://a https://b" replaces the list (empty: none).
+                    let sites: Vec<String> = match std::env::var("DOCK_SPIKE_ALLOW") {
+                        Ok(list) => list.split_whitespace().map(String::from).collect(),
+                        Err(_) => TRUSTED_SITES.iter().map(|s| s.to_string()).collect(),
+                    };
+                    self.sites_allowed = sites.iter().all(|site| view.allow_site(site));
                     let ok = self.sites_allowed;
                     self.log(format!("[permission] camera/mic/notifications allowed for {} sites: {ok}", TRUSTED_SITES.len()));
                 }
@@ -344,6 +386,12 @@ impl Application for Spike {
                     return iced::window::gain_focus(win);
                 }
             }
+            Message::Diagnose => {
+                self.log("[diag] running media checks in the page; see the terminal".into());
+                if let Some(v) = &self.view {
+                    v.execute_js(DIAGNOSE_JS);
+                }
+            }
             Message::Nothing => {}
         }
         Task::none()
@@ -378,6 +426,7 @@ impl Application for Spike {
             toolbar = toolbar.push(button::standard(*name).on_press(Message::Open((*url).to_string())));
         }
         toolbar = toolbar
+            .push(button::standard("Diagnose media").on_press(Message::Diagnose))
             .push(button::standard("−").on_press(Message::Zoom(-0.5)))
             .push(button::standard("0").on_press(Message::Zoom(0.0)))
             .push(button::standard("+").on_press(Message::Zoom(0.5)));
