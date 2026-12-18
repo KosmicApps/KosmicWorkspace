@@ -40,7 +40,7 @@ Run `just spike` (first time: `just cef` if `~/.local/share/cef` is missing). Re
 - [ ] Google sign-in preset: a Workspace account and a personal account. Watch for "This browser or app may not be secure".
 - [x] Meet preset: join a test call with camera and mic.
 - [x] Meet: video is smooth; sharing a screen works.
-- [ ] Meet: sharing a single window, via the spike's screen-or-window bar.
+- [x] Meet: sharing a single window, via the spike's screen-or-window bar (18 Dec).
 - [ ] Resize the window and move it to another monitor with a different scale: the page stays sharp and the right size.
 - [ ] Watch `fps painted` while scrolling a long page: is it smooth?
 
