@@ -21,17 +21,22 @@
 3. **Create browsers asynchronously.** A new profile's request context loads in the background, so `create_browser_sync` fails until it's ready. `WebView` now uses async creation and keeps the browser from `on_after_created`.
 4. **`Notification` must be defined non-configurable.** Chrome installs secure-context interfaces after `OnContextCreated`, which replaced a normal definition.
 5. **COSMIC has no GlobalShortcuts portal** (`org.freedesktop.portal.GlobalShortcuts` is missing). Idea 5 falls back to COSMIC custom shortcuts that run `dock activate <id>`.
-6. Cookies currently live in `~/.cache/dock-spike/`. The real app should keep profiles in `~/.local/share` so a cache clean doesn't sign you out.
+6. **Meet needs the "Google Chrome" client-hint brand.** With only "Chromium", Meet's call setup was rejected by Chromium 158's WebRTC (Opus payload type 111 "codec collision") and calls stayed black. `brand.rs` adds the brand to `Sec-CH-UA` headers and `navigator.userAgentData`. The collision lines still print, but only as warnings.
+7. **Store camera/mic grants as content settings.** Otherwise `permissions.query` says "prompt" and Meet waits for Chrome's permission bubble, which never comes.
+8. Meet works (18 Dec): you joined a call with the C920 camera and mic. Meet opens and closes the camera several times while joining, which is normal. Two harmless-looking `compound_image_backing ... kMemory` GPU errors appeared once video started.
+9. Tests must never use the real camera or mic, or kill the spike while they stream. A test run did both just before the C920 dropped off USB and needed replugging. Automated runs use `--use-fake-device-for-media-stream` and the `DOCK_SPIKE_PROFILE=automation` profile.
+10. Cookies currently live in `~/.cache/dock-spike/`. The real app should keep profiles in `~/.local/share` so a cache clean doesn't sign you out.
 
 ## Still to check by hand (needs you at the keyboard)
 Run `just spike` (first time: `just cef` if `~/.local/share/cef` is missing). Report what fails.
 - [ ] Test page 1: typing, accents, emoji, an IME if you use one; Enter and Tab; Ctrl+A/C/V within the page; **copy in the page then paste in another app, and the other way round**; Shift+arrows; double/triple click.
 - [ ] Test page 2: hand cursor on hover; the `<select>` dropdown opens and is clickable; scrolling (wheel and touchpad); the two popup links load in place.
 - [ ] Test page 3: "Show a notification" shows a COSMIC notification; clicking it logs "notification clicked" and brings the window forward.
-- [ ] Test page 4: camera + mic preview; **Share screen opens the COSMIC portal picker and shows the shared screen**.
+- [x] Test page 4: camera + mic preview (diagnostics OK); **Share screen opens the COSMIC portal picker and shows the shared screen**.
 - [ ] WhatsApp preset: loads past "browser not supported", the QR code shows, and linking works.
 - [ ] Google sign-in preset: a Workspace account and a personal account. Watch for "This browser or app may not be secure".
-- [ ] Meet preset: join a test call with camera and mic; try screen share inside Meet.
+- [x] Meet preset: join a test call with camera and mic.
+- [ ] Meet: screen share inside a call, and how smooth the video looks.
 - [ ] Resize the window and move it to another monitor with a different scale: the page stays sharp and the right size.
 - [ ] Watch `fps painted` while scrolling a long page: is it smooth?
 
