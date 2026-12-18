@@ -25,6 +25,46 @@ pub struct Config {
     pub verbose: bool,
 }
 
+/// The Chromium switches Dock needs, followed by `user` switches (no leading dashes).
+///
+/// - `ozone-platform=headless`: the Wayland backend ignores the scale given to
+///   off-screen browsers, so pages render at 1x and look blurry on HiDPI.
+/// - `enable-features=WebRTCPipeWireCapturer` on Wayland: without it WebRTC uses the
+///   X11 screen capturer, so screen sharing captures nothing and the portal picker
+///   never opens. `enable-features` values from `user` are merged in, not replaced.
+pub fn default_switches(user: &[String], wayland: bool) -> Vec<String> {
+    let mut features: Vec<String> = Vec::new();
+    if wayland {
+        features.push("WebRTCPipeWireCapturer".into());
+    }
+    let mut out = Vec::new();
+    for switch in user {
+        match switch.strip_prefix("enable-features=") {
+            Some(list) => {
+                for f in list.split(',').filter(|f| !f.is_empty()) {
+                    if !features.iter().any(|x| x == f) {
+                        features.push(f.to_string());
+                    }
+                }
+            }
+            None => out.push(switch.clone()),
+        }
+    }
+    if !out.iter().any(|s| s.starts_with("ozone-platform")) {
+        out.insert(0, "ozone-platform=headless".into());
+    }
+    if !features.is_empty() {
+        out.push(format!("enable-features={}", features.join(",")));
+    }
+    out
+}
+
+/// Whether this is a Wayland session.
+pub fn is_wayland() -> bool {
+    std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
+        || std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
 /// Starts CEF. Call this first thing in `main`, before any other threads or windows.
 pub fn start(config: &Config) -> Result<Startup, String> {
     // Check the CEF headers we were built against match the loaded libcef.
@@ -91,4 +131,30 @@ pub fn cef_dir() -> PathBuf {
 
 pub(crate) fn path(p: &Path) -> CefString {
     CefString::from(p.to_string_lossy().as_ref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_switches;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn defaults_on_wayland() {
+        assert_eq!(
+            default_switches(&[], true),
+            s(&["ozone-platform=headless", "enable-features=WebRTCPipeWireCapturer"])
+        );
+        assert_eq!(default_switches(&[], false), s(&["ozone-platform=headless"]));
+    }
+
+    #[test]
+    fn user_features_are_merged_and_ozone_can_be_overridden() {
+        assert_eq!(
+            default_switches(&s(&["ozone-platform=x11", "enable-features=Foo,WebRTCPipeWireCapturer", "v=1"]), true),
+            s(&["ozone-platform=x11", "v=1", "enable-features=WebRTCPipeWireCapturer,Foo"])
+        );
+    }
 }

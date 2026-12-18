@@ -69,16 +69,13 @@ fn main() {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir)
         .join("dock-spike");
-    let mut extra_switches: Vec<String> = std::env::var("DOCK_CEF_FLAGS")
+    let user_switches: Vec<String> = std::env::var("DOCK_CEF_FLAGS")
         .unwrap_or_default()
         .split_whitespace()
         .map(|s| s.trim_start_matches('-').to_string())
         .collect();
-    // Chromium's Wayland backend ignores the scale we give off-screen browsers (pages
-    // render at 1x and look blurry on HiDPI). The headless backend honours it.
-    if !extra_switches.iter().any(|s| s.starts_with("ozone-platform")) {
-        extra_switches.push("ozone-platform=headless".into());
-    }
+    let extra_switches = engine::default_switches(&user_switches, engine::is_wayland());
+    tracing::info!("[spike] chromium switches: {}", extra_switches.join(" "));
     let config = engine::Config {
         root_cache: root.clone(),
         extra_switches,
