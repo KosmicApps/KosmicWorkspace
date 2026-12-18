@@ -3,38 +3,38 @@
 
 use std::time::{Duration, Instant};
 
-use cosmic::iced::advanced::image::Renderer as _;
 use cosmic::iced::advanced::layout::{self, Layout};
 use cosmic::iced::advanced::widget::{Tree, Widget, tree};
 use cosmic::iced::advanced::{Clipboard, Shell, input_method, renderer};
-use cosmic::iced::widget::image;
+use iced_wgpu::primitive::Renderer as _;
 use cosmic::iced::{
     Element, Event, Length, Point, Rectangle, Size, keyboard, mouse, window,
 };
 
 use crate::input::{self, InputEvent, MouseButton};
+use crate::surface::Surface;
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// Pixels per wheel "line", as in cefclient on Linux.
 const LINE_PIXELS: f32 = 40.0;
 
 pub struct WebViewWidget<'a, Message> {
-    frame: Option<image::Handle>,
+    surface: Option<Surface>,
     cursor: mouse::Interaction,
     ime_caret: Option<Rectangle>,
     on_input: Box<dyn Fn(InputEvent) -> Message + 'a>,
 }
 
-/// Draws `frame` filling the available space. `cursor` and `ime_caret` come from
-/// [`WebView::cursor`](crate::WebView::cursor) and
+/// Draws a view's [`Surface`] filling the available space (nothing if `None`).
+/// `cursor` and `ime_caret` come from [`WebView::cursor`](crate::WebView::cursor) and
 /// [`WebView::ime_caret`](crate::WebView::ime_caret).
 pub fn web_view<'a, Message>(
-    frame: Option<image::Handle>,
+    surface: Option<&Surface>,
     cursor: mouse::Interaction,
     ime_caret: Option<Rectangle>,
     on_input: impl Fn(InputEvent) -> Message + 'a,
 ) -> WebViewWidget<'a, Message> {
-    WebViewWidget { frame, cursor, ime_caret, on_input: Box::new(on_input) }
+    WebViewWidget { surface: surface.cloned(), cursor, ime_caret, on_input: Box::new(on_input) }
 }
 
 #[derive(Default)]
@@ -96,13 +96,11 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for WebViewWi
         _style: &renderer::Style,
         layout: Layout<'_>,
         _cursor: mouse::Cursor,
-        viewport: &Rectangle,
+        _viewport: &Rectangle,
     ) {
-        let Some(frame) = &self.frame else { return };
-        let bounds = layout.bounds();
-        let mut img = cosmic::iced::advanced::image::Image::new(frame.clone());
-        img.snap = true;
-        renderer.draw_image(img, bounds, *viewport);
+        if let Some(surface) = &self.surface {
+            renderer.draw_primitive(layout.bounds(), surface.primitive());
+        }
     }
 
     fn mouse_interaction(

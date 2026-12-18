@@ -1,7 +1,7 @@
 # Phase 0 spike: CEF off-screen in libcosmic — results
 
 ## What was built
-- `crates/dock-web`: CEF 158 (Chromium 158) via the `cef` crate, rendered off-screen. The app pumps CEF from its update loop on the main thread, so every CEF callback runs on the main thread and only records state. Frames are BGRA buffers copied to RGBA and drawn as an iced image (software path, no GPU texture sharing yet).
+- `crates/dock-web`: CEF 158 (Chromium 158) via the `cef` crate, rendered off-screen. The app pumps CEF from its update loop on the main thread, so every CEF callback runs on the main thread and only records state. Frames go into a persistent GPU texture per view (`surface.rs`, an iced wgpu custom primitive). Only changed regions are uploaded, in Chromium's own BGRA format, and an open dropdown is written on top.
 - `widget::web_view`: draws the frame and forwards mouse (move, buttons, click counts, wheel, drag outside the view), keyboard (Windows key codes and XKB codes, layout-aware letters, CHAR events for text) and IME (preedit and commit) to CEF. The mouse pointer follows the page's cursor.
 - Notification shim (renderer process, V8): replaces `window.Notification` and `permissions.query('notifications')`, sends to the browser process, and clicks fire the page's own `onclick`.
 - Permissions: everything granted and logged (spike only). Popups are loaded in place. JS dialogs are suppressed.
@@ -14,6 +14,7 @@
 - Idle cost with one page: about 6% of one core (almost all of it the 8 ms pump timer in the app process) and about 350 MB PSS across all processes.
 
 ## Findings and decisions
+0. **Don't draw frames as iced images.** The first version made a new `image::Handle` per frame. iced uploads new images to the GPU in a background worker and draws nothing until that finishes, so every repaint flashed (very visible on hover and scroll). Fixed with the persistent-texture primitive. Under constant animation and scrolling, CEF paints 60 fps and about 57 reach the GPU. The rest land in the same redraw tick, and pacing redraws to CEF's frames would recover them.
 1. **Ozone backend: use `headless`.** Chromium's Wayland backend ignores the scale we give off-screen browsers, so pages render at 1× and are stretched (blurry). `headless` and `x11` both honour it. `headless` is the default; override with `DOCK_CEF_FLAGS="ozone-platform=x11"`.
    - Consequence to check: with `headless`, the clipboard may not reach the system clipboard. If it doesn't, Phase 1 bridges it: Ctrl+C/X copies `on_text_selection_changed`'s text, Ctrl+V pastes from the libcosmic clipboard, and a shim covers `navigator.clipboard.writeText`.
 2. **Profiles must sit directly inside the root cache folder**, e.g. `<root>/profile-work`, not `<root>/profiles/work`. Chrome rejects deeper ones.
@@ -38,6 +39,6 @@ Run `just spike` (first time: `just cef` if `~/.local/share/cef` is missing). Re
 Go if the hand checks pass, or fail only on things with a known fix (clipboard bridge, popups, dialogs). Stop and re-plan if screen share or Google sign-in can't work off-screen, or scrolling isn't smooth enough after moving frames to the GPU.
 
 ## Known gaps (expected, not failures)
-- Software frame path: each frame is copied and uploaded. The GPU path (`accelerated_osr`, dmabuf import into wgpu) comes after the gate, behind a check that CEF and libcosmic agree on the wgpu version.
+- Frames are still copied once on the CPU and uploaded (dirty regions only). The zero-copy path (`accelerated_osr`, dmabuf import into the same texture slot) comes after the gate, behind a check that CEF and libcosmic agree on the wgpu version.
 - The pump runs every 8 ms even when idle. Next step: use `on_schedule_message_pump_work` to pump only when CEF asks.
 - No context menu, file chooser (`<input type=file>` probably does nothing or fails), downloads, find, or JS dialogs yet: those are Phase 1 and 2.

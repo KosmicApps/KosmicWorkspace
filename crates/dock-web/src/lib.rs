@@ -15,8 +15,10 @@ pub mod engine;
 mod handlers;
 pub mod input;
 mod renderer;
+mod surface;
 mod view;
 pub mod widget;
 
 pub use input::InputEvent;
+pub use surface::{Surface, frames_uploaded};
 pub use view::{WebEvent, WebView};

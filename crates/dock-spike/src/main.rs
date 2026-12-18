@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use cosmic::app::{Core, Settings};
-use cosmic::iced::{self, Length, Subscription, mouse, widget::image};
+use cosmic::iced::{self, Length, Subscription, mouse};
 use cosmic::widget::{self, button, text, text_input};
 use cosmic::{Application, Element, Task};
 use dock_web::{InputEvent, WebEvent, WebView, engine, widget::web_view};
@@ -118,7 +118,6 @@ struct Spike {
     core: Core,
     flags: Flags,
     view: Option<WebView>,
-    frame: Option<image::Handle>,
     url: String,
     title: String,
     zoom: f64,
@@ -130,6 +129,7 @@ struct Spike {
     started: Instant,
     dumped: bool,
     scale_known: bool,
+    uploads_seen: u64,
 }
 
 impl Spike {
@@ -219,7 +219,6 @@ impl Application for Spike {
             url: flags.start_url.clone(),
             flags,
             view: None,
-            frame: None,
             title: String::new(),
             zoom: 0.0,
             os_scale: 1.0,
@@ -230,6 +229,7 @@ impl Application for Spike {
             started: Instant::now(),
             dumped: false,
             scale_known: false,
+            uploads_seen: 0,
         };
         (spike, task)
     }
@@ -250,9 +250,6 @@ impl Application for Spike {
                     }
                 }
                 let Some(view) = &self.view else { return Task::none() };
-                if let Some(frame) = view.take_frame() {
-                    self.frame = Some(frame);
-                }
                 // DOCK_SPIKE_DUMP=file.ppm saves the frame 5 s in, for checking rendering
                 // without screenshots.
                 if !self.dumped && self.fps_frames > 0 && self.started.elapsed() > Duration::from_secs(5) {
@@ -261,11 +258,11 @@ impl Application for Spike {
                     if let Ok(js) = std::env::var("DOCK_SPIKE_EVAL") {
                         view.execute_js(&js);
                     }
-                    if let (Some(path), Some(image::Handle::Rgba { width, height, pixels, .. })) =
-                        (std::env::var_os("DOCK_SPIKE_DUMP"), &self.frame)
+                    if let (Some(path), Some((width, height, bgra))) =
+                        (std::env::var_os("DOCK_SPIKE_DUMP"), view.snapshot())
                     {
                         let mut ppm = format!("P6 {width} {height} 255\n").into_bytes();
-                        ppm.extend(pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]));
+                        ppm.extend(bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]));
                         let _ = std::fs::write(path, ppm);
                     }
                 }
@@ -275,7 +272,13 @@ impl Application for Spike {
                     self.fps = (painted - self.fps_frames) as f64 / elapsed.as_secs_f64();
                     self.fps_frames = painted;
                     self.fps_since = Instant::now();
-                    tracing::debug!("[fps] {:.1} painted, {} total", self.fps, painted);
+                    let uploaded = dock_web::frames_uploaded();
+                    tracing::debug!(
+                        "[fps] {:.1} painted, {:.1} shown",
+                        self.fps,
+                        (uploaded - self.uploads_seen) as f64 / elapsed.as_secs_f64()
+                    );
+                    self.uploads_seen = uploaded;
                 }
                 let events = view.take_events();
                 return Task::batch(events.into_iter().map(|e| self.handle(e)).collect::<Vec<_>>());
@@ -365,7 +368,7 @@ impl Application for Spike {
             .view
             .as_ref()
             .map_or((mouse::Interaction::Idle, None), |v| (v.cursor(), v.ime_caret()));
-        let page = web_view(self.frame.clone(), cursor, caret, Message::Input);
+        let page = web_view(self.view.as_ref().map(WebView::surface), cursor, caret, Message::Input);
 
         let status = format!("{:.0} fps painted · scale {} · {}", self.fps, self.scale(), self.title);
         let mut log = widget::column::with_capacity(LOG_LINES + 1).push(text::body(status));

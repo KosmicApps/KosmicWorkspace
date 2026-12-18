@@ -5,7 +5,8 @@ use cef::*;
 use cosmic::iced::{Rectangle, mouse::Interaction};
 
 use crate::renderer::MSG_NOTIFY;
-use crate::view::{Pixels, SharedRef, WebEvent};
+use crate::surface::Region;
+use crate::view::{SharedRef, WebEvent};
 
 pub(crate) fn client(shared: SharedRef) -> Client {
     DockClient::new(
@@ -114,11 +115,10 @@ wrap_render_handler! {
         }
 
         fn on_popup_show(&self, _browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
-            let mut s = self.shared.borrow_mut();
             if show == 0 {
+                let mut s = self.shared.borrow_mut();
                 s.popup_rect = None;
-                s.popup = None;
-                s.dirty = true;
+                s.frame.lock().unwrap_or_else(|e| e.into_inner()).hide_popup();
             }
         }
 
@@ -132,7 +132,7 @@ wrap_render_handler! {
             &self,
             _browser: Option<&mut Browser>,
             type_: PaintElementType,
-            _dirty_rects: Option<&[Rect]>,
+            dirty_rects: Option<&[Rect]>,
             buffer: *const u8,
             width: ::std::os::raw::c_int,
             height: ::std::os::raw::c_int,
@@ -140,23 +140,35 @@ wrap_render_handler! {
             if buffer.is_null() || width <= 0 || height <= 0 {
                 return;
             }
-            let len = width as usize * height as usize * 4;
+            let (width, height) = (width as u32, height as u32);
             // SAFETY: CEF passes a BGRA buffer of width × height pixels that stays
             // valid for the duration of this call.
-            let bgra = unsafe { std::slice::from_raw_parts(buffer, len) };
-            let mut rgba = Vec::with_capacity(len);
-            for px in bgra.as_chunks::<4>().0 {
-                rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
-            }
-            let pixels = Pixels { width: width as u32, height: height as u32, rgba };
+            let bgra = unsafe { std::slice::from_raw_parts(buffer, width as usize * height as usize * 4) };
             let mut s = self.shared.borrow_mut();
+            let scale = s.scale;
+            let mut frame = s.frame.lock().unwrap_or_else(|e| e.into_inner());
             if type_ == PaintElementType::POPUP {
-                s.popup = Some(pixels);
+                // The popup's position is in logical pixels; its buffer is physical.
+                let Some(rect) = s.popup_rect.clone() else { return };
+                let at = |v: i32| (v.max(0) as f32 * scale).round() as u32;
+                frame.paint_popup(bgra, Region { x: at(rect.x), y: at(rect.y), width, height });
             } else {
-                s.view = Some(pixels);
+                // Dirty rects are in the buffer's (physical) pixels.
+                let dirty: Vec<Region> = dirty_rects
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|r| r.width > 0 && r.height > 0)
+                    .map(|r| Region {
+                        x: r.x.max(0) as u32,
+                        y: r.y.max(0) as u32,
+                        width: r.width as u32,
+                        height: r.height as u32,
+                    })
+                    .collect();
+                frame.paint(bgra, width, height, &dirty);
+                drop(frame);
                 s.frames_painted += 1;
             }
-            s.dirty = true;
         }
 
         fn on_ime_composition_range_changed(

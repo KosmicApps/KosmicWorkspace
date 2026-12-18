@@ -7,5 +7,8 @@ license.workspace = true
 
 [dependencies]
 cef.workspace = true
-libcosmic.workspace = true
+libcosmic = { workspace = true, features = ["wgpu"] }
+# For the custom-primitive renderer trait, which libcosmic doesn't re-export. Same
+# git source and revision as libcosmic, so it is the same crate libcosmic uses.
+iced_wgpu = { git = "https://github.com/pop-os/libcosmic.git", rev = "be7937d5c2495d002311709d0e68c3f8f845265a" }
 tracing.workspace = true

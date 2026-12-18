@@ -5,10 +5,11 @@ use std::path::Path;
 use std::rc::Rc;
 
 use cef::*;
-use cosmic::iced::{Rectangle, mouse::Interaction, widget::image};
+use cosmic::iced::{Rectangle, mouse::Interaction};
 
 use crate::handlers;
 use crate::input::{InputEvent, KeyInput, MouseButton};
+use crate::surface::{SharedFrame, Surface};
 
 /// Something a page did that the app may want to act on.
 #[derive(Debug, Clone)]
@@ -29,24 +30,16 @@ pub enum WebEvent {
     Console(String),
 }
 
-/// Pixels of a painted element, RGBA, in physical pixels.
-pub(crate) struct Pixels {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
 /// State shared between a [`WebView`] and its CEF handlers.
 pub(crate) struct Shared {
     /// View size in logical pixels.
     pub width: u32,
     pub height: u32,
     pub scale: f32,
-    pub view: Option<Pixels>,
+    /// Latest painted frame, read by the GPU when the widget draws.
+    pub frame: SharedFrame,
     /// Popup widget (e.g. an open `<select>`), in logical pixels within the view.
     pub popup_rect: Option<cef::Rect>,
-    pub popup: Option<Pixels>,
-    pub dirty: bool,
     pub cursor: Interaction,
     /// Caret bounds of an IME composition, logical pixels.
     pub ime_caret: Option<Rectangle>,
@@ -63,6 +56,7 @@ pub(crate) type SharedRef = Rc<RefCell<Shared>>;
 
 pub struct WebView {
     shared: SharedRef,
+    surface: Surface,
 }
 
 impl WebView {
@@ -75,10 +69,8 @@ impl WebView {
             width: width.max(1),
             height: height.max(1),
             scale,
-            view: None,
+            frame: SharedFrame::default(),
             popup_rect: None,
-            popup: None,
-            dirty: false,
             cursor: Interaction::Idle,
             ime_caret: None,
             events: Vec::new(),
@@ -116,7 +108,8 @@ impl WebView {
             None,
             context.as_mut(),
         );
-        (started == 1).then_some(Self { shared })
+        let surface = Surface::new(shared.borrow().frame.clone());
+        (started == 1).then_some(Self { shared, surface })
     }
 
     fn browser(&self) -> Option<Browser> {
@@ -132,19 +125,19 @@ impl WebView {
         self.shared.borrow().browser.is_some()
     }
 
-    /// A new frame to draw, if the page painted since the last call.
-    pub fn take_frame(&self) -> Option<image::Handle> {
-        let mut s = self.shared.borrow_mut();
-        if !s.dirty {
-            return None;
-        }
-        s.dirty = false;
-        let view = s.view.as_ref()?;
-        let mut rgba = view.rgba.clone();
-        if let (Some(rect), Some(popup)) = (s.popup_rect.clone(), s.popup.as_ref()) {
-            blit(&mut rgba, view.width, view.height, popup, rect, s.scale);
-        }
-        Some(image::Handle::from_rgba(view.width, view.height, rgba))
+    /// What [`widget::web_view`](crate::widget::web_view) draws.
+    pub fn surface(&self) -> &Surface {
+        &self.surface
+    }
+
+    /// Bumped each time the page paints; the app should redraw when it changes.
+    pub fn frame_generation(&self) -> u64 {
+        self.shared.borrow().frame.lock().map_or(0, |f| f.generation())
+    }
+
+    /// The current frame as (width, height, BGRA pixels), for debugging.
+    pub fn snapshot(&self) -> Option<(u32, u32, Vec<u8>)> {
+        self.shared.borrow().frame.lock().ok()?.snapshot()
     }
 
     pub fn take_events(&self) -> Vec<WebEvent> {
@@ -305,26 +298,5 @@ fn send_key(host: &BrowserHost, key: &KeyInput) {
             event.windows_key_code = unit as i32;
             host.send_key_event(Some(&event));
         }
-    }
-}
-
-/// Copies `popup` onto `view` at `rect` (logical pixels).
-fn blit(view: &mut [u8], vw: u32, vh: u32, popup: &Pixels, rect: cef::Rect, scale: f32) {
-    let x0 = (rect.x as f32 * scale).round() as i64;
-    let y0 = (rect.y as f32 * scale).round() as i64;
-    for row in 0..popup.height as i64 {
-        let y = y0 + row;
-        if y < 0 || y >= vh as i64 {
-            continue;
-        }
-        let start = x0.max(0);
-        let end = (x0 + popup.width as i64).min(vw as i64);
-        if start >= end {
-            continue;
-        }
-        let src = ((row * popup.width as i64 + (start - x0)) * 4) as usize;
-        let dst = ((y * vw as i64 + start) * 4) as usize;
-        let len = ((end - start) * 4) as usize;
-        view[dst..dst + len].copy_from_slice(&popup.rgba[src..src + len]);
     }
 }
