@@ -105,6 +105,23 @@ pub fn start(config: &Config) -> Result<Startup, String> {
 /// Runs pending CEF work. Call often (every few ms) from the main thread.
 pub fn pump() {
     cef::do_message_loop_work();
+    // Chrome's own loop also runs GLib's default context; with an external pump nobody
+    // does, so GLib callbacks inside Chromium never fire. WebRTC's screen-share portal
+    // (xdg-desktop-portal over GDBus) waits on them, so without this a share starts but
+    // the portal picker never opens and every frame fails.
+    for _ in 0..16 {
+        // SAFETY: called on the main thread with the default context; non-blocking.
+        if unsafe { glib::g_main_context_iteration(std::ptr::null_mut(), 0) } == 0 {
+            break;
+        }
+    }
+}
+
+mod glib {
+    #[link(name = "glib-2.0")]
+    unsafe extern "C" {
+        pub fn g_main_context_iteration(context: *mut std::ffi::c_void, may_block: i32) -> i32;
+    }
 }
 
 /// Whether CEF has finished starting, so [`WebView`](crate::WebView)s can be created.

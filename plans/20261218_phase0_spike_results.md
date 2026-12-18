@@ -25,7 +25,8 @@
 7. **Store camera/mic grants as content settings.** Otherwise `permissions.query` says "prompt" and Meet waits for Chrome's permission bubble, which never comes.
 8. Meet works (18 Dec): you joined a call with the C920 camera and mic. Meet opens and closes the camera several times while joining, which is normal. Two harmless-looking `compound_image_backing ... kMemory` GPU errors appeared once video started.
 9. Tests must never use the real camera or mic, or kill the spike while they stream. A test run did both just before the C920 dropped off USB and needed replugging. Automated runs use `--use-fake-device-for-media-stream` and the `DOCK_SPIKE_PROFILE=automation` profile.
-10. Cookies currently live in `~/.cache/dock-spike/`. The real app should keep profiles in `~/.local/share` so a cache clean doesn't sign you out.
+10. **Screen sharing needs two things on Wayland.** (a) `enable-features=WebRTCPipeWireCapturer`, otherwise WebRTC uses the X11 capturer and shares nothing. (b) `engine::pump` must also run GLib's default main context. WebRTC's portal client uses GDBus callbacks that only fire there, and with CEF's external message pump nothing ran them, so the share started with no picker and every frame failed. Both verified: the portal session starts and waits on COSMIC's picker.
+11. Cookies currently live in `~/.cache/dock-spike/`. The real app should keep profiles in `~/.local/share` so a cache clean doesn't sign you out.
 
 ## Still to check by hand (needs you at the keyboard)
 Run `just spike` (first time: `just cef` if `~/.local/share/cef` is missing). Report what fails.
