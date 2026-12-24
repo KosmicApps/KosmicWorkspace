@@ -60,7 +60,7 @@ const PRESETS: &[(&str, &str)] = &[
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "dock_spike=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "dock_spike=info,dock_web=info".into()),
         )
         .init();
 
@@ -214,6 +214,10 @@ impl Spike {
                 if let (Some(old), Some(v)) = (self.share_request.replace(id), &self.view) {
                     v.share_chosen(&old, None);
                 }
+            }
+            WebEvent::Copied(data) => {
+                self.log(format!("[clipboard] copied {data:?} to the system"));
+                return iced::clipboard::write_data(data);
             }
             WebEvent::Console(line) => {
                 let lower = line.to_lowercase();

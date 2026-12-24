@@ -7,11 +7,12 @@
 use cef::*;
 use cosmic::iced::{Rectangle, mouse::Interaction};
 
+use crate::clipboard::{self, MailRef};
 use crate::renderer::{MSG_NOTIFY, MSG_SHARE};
 use crate::surface::Region;
 use crate::view::{SharedRef, WebEvent};
 
-pub(crate) fn client(shared: SharedRef) -> Client {
+pub(crate) fn client(shared: SharedRef, helper: Option<MailRef>) -> Client {
     DockClient::new(
         DockRenderHandler::new(shared.clone()),
         DockDisplayHandler::new(shared.clone()),
@@ -19,7 +20,7 @@ pub(crate) fn client(shared: SharedRef) -> Client {
         DockLoadHandler::new(shared.clone()),
         DockPermissionHandler::new(shared.clone()),
         DockJsdialogHandler::new(),
-        DockRequestHandler::new(DockResourceRequestHandler::new()),
+        DockRequestHandler::new(DockResourceRequestHandler::new(helper)),
         shared,
     )
 }
@@ -474,10 +475,23 @@ wrap_request_handler! {
     }
 }
 
+// `helper` is set for the clipboard helper, whose requests Dock answers itself.
 wrap_resource_request_handler! {
-    struct DockResourceRequestHandler;
+    struct DockResourceRequestHandler {
+        helper: Option<MailRef>,
+    }
 
     impl ResourceRequestHandler {
+        fn resource_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+        ) -> Option<ResourceHandler> {
+            let mail = self.helper.clone()?;
+            Some(HelperResource::new(mail, Default::default()))
+        }
+
         fn on_before_resource_load(
             &self,
             _browser: Option<&mut Browser>,
@@ -500,4 +514,80 @@ wrap_resource_request_handler! {
             ReturnValue::CONTINUE
         }
     }
+}
+
+/// Status, MIME type, body and how much of it has been read.
+type Reply = std::sync::Arc<std::sync::Mutex<(i32, String, Vec<u8>, usize)>>;
+
+// One request from the clipboard helper page. Runs on CEF's IO thread.
+wrap_resource_handler! {
+    struct HelperResource {
+        mail: MailRef,
+        reply: Reply,
+    }
+
+    impl ResourceHandler {
+        fn open(
+            &self,
+            request: Option<&mut Request>,
+            handle_request: Option<&mut ::std::os::raw::c_int>,
+            _callback: Option<&mut Callback>,
+        ) -> ::std::os::raw::c_int {
+            let (Some(request), Some(handle)) = (request, handle_request) else { return 0 };
+            let url = CefString::from(&request.url()).to_string();
+            let (status, mime, body) = clipboard::respond(&self.mail, &url, body(request));
+            if let Ok(mut reply) = self.reply.lock() {
+                *reply = (status, mime, body, 0);
+            }
+            *handle = 1;
+            1
+        }
+
+        fn response_headers(
+            &self,
+            response: Option<&mut Response>,
+            response_length: Option<&mut i64>,
+            _redirect_url: Option<&mut CefString>,
+        ) {
+            let Ok(reply) = self.reply.lock() else { return };
+            if let Some(response) = response {
+                response.set_status(reply.0);
+                response.set_mime_type(Some(&CefString::from(reply.1.as_str())));
+            }
+            if let Some(length) = response_length {
+                *length = reply.2.len() as i64;
+            }
+        }
+
+        fn read(
+            &self,
+            data_out: *mut u8,
+            bytes_to_read: ::std::os::raw::c_int,
+            bytes_read: Option<&mut ::std::os::raw::c_int>,
+            _callback: Option<&mut ResourceReadCallback>,
+        ) -> ::std::os::raw::c_int {
+            let (Ok(mut reply), Some(bytes_read)) = (self.reply.lock(), bytes_read) else { return 0 };
+            let left = &reply.2[reply.3..];
+            let n = left.len().min(bytes_to_read.max(0) as usize);
+            // SAFETY: CEF gives a buffer of `bytes_to_read` bytes and n is at most that.
+            unsafe { std::ptr::copy_nonoverlapping(left.as_ptr(), data_out, n) };
+            reply.3 += n;
+            *bytes_read = n as _;
+            (n > 0) as _
+        }
+    }
+}
+
+fn body(request: &Request) -> Vec<u8> {
+    let Some(post) = request.post_data() else { return Vec::new() };
+    let mut elements = vec![None; post.element_count()];
+    post.elements(Some(&mut elements));
+    let mut out = Vec::new();
+    for element in elements.into_iter().flatten() {
+        let at = out.len();
+        out.resize(at + element.bytes_count(), 0);
+        let n = element.bytes(out.len() - at, out[at..].as_mut_ptr());
+        out.truncate(at + n);
+    }
+    out
 }

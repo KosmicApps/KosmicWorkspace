@@ -1,12 +1,14 @@
 //! One off-screen browser and the state its CEF callbacks fill in.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::rc::Rc;
 
 use cef::*;
 use cosmic::iced::{Rectangle, mouse::Interaction};
 
+use crate::clipboard::{self, ClipboardData, MailRef, Paste};
 use crate::handlers;
 use crate::input::{InputEvent, KeyInput, MouseButton};
 use crate::surface::{SharedFrame, Surface};
@@ -31,6 +33,9 @@ pub enum WebEvent {
     /// The page asked to share the screen. Ask the user what to share and answer
     /// with [`WebView::share_chosen`]; the page waits until then.
     ShareRequested { id: String },
+    /// The user copied something in the page. Put it on the system clipboard, e.g.
+    /// with `cosmic::iced::clipboard::write_data`.
+    Copied(ClipboardData),
 }
 
 /// What the user chose to share.
@@ -60,6 +65,8 @@ pub(crate) struct Shared {
     pub browser: Option<Browser>,
     /// Asked to close before the browser existed.
     pub close_when_created: bool,
+    /// Input waiting for a paste to load; the first entry is the paste key.
+    pub held: Option<VecDeque<InputEvent>>,
 }
 
 pub(crate) type SharedRef = Rc<RefCell<Shared>>;
@@ -75,6 +82,23 @@ impl WebView {
     /// cookies and storage, directly inside the engine's root cache (Chrome rejects
     /// deeper ones); `None` means in-memory only.
     pub fn new(url: &str, profile: Option<&Path>, width: u32, height: u32, scale: f32) -> Option<Self> {
+        crate::clipboard::start();
+        Self::create(url, profile, width, height, scale, None)
+    }
+
+    /// The clipboard bridge's hidden browser, in its own in-memory profile.
+    pub(crate) fn clipboard_helper(url: &str, mail: MailRef) -> Option<Self> {
+        Self::create(url, None, 16, 16, 1.0, Some(mail))
+    }
+
+    fn create(
+        url: &str,
+        profile: Option<&Path>,
+        width: u32,
+        height: u32,
+        scale: f32,
+        helper: Option<MailRef>,
+    ) -> Option<Self> {
         let shared = Rc::new(RefCell::new(Shared {
             width: width.max(1),
             height: height.max(1),
@@ -87,6 +111,7 @@ impl WebView {
             frames_painted: 0,
             browser: None,
             close_when_created: false,
+            held: None,
         }));
 
         let window_info = WindowInfo {
@@ -94,7 +119,7 @@ impl WebView {
             ..Default::default()
         };
         let settings = BrowserSettings {
-            windowless_frame_rate: 60,
+            windowless_frame_rate: if helper.is_some() { 1 } else { 60 },
             // Opaque white until the page paints, rather than transparent.
             background_color: 0xFFFF_FFFF,
             ..Default::default()
@@ -109,7 +134,7 @@ impl WebView {
             ..Default::default()
         };
         let mut context = request_context_create_context(Some(&context_settings), None);
-        let mut client = handlers::client(shared.clone());
+        let mut client = handlers::client(shared.clone(), helper);
         let started = browser_host_create_browser(
             Some(&window_info),
             Some(&mut client),
@@ -127,7 +152,7 @@ impl WebView {
     }
 
     fn host(&self) -> Option<BrowserHost> {
-        self.browser()?.host()
+        host(&self.shared)
     }
 
     /// Records camera, microphone and notification permission as allowed for
@@ -144,6 +169,15 @@ impl WebView {
         ] {
             context.set_content_setting(Some(&url), Some(&url), kind, ContentSettingValues::ALLOW);
         }
+        true
+    }
+
+    /// Lets `origin` read and write Chromium's clipboard without a click or prompt.
+    pub(crate) fn allow_clipboard(&self, origin: &str) -> bool {
+        let Some(context) = self.host().and_then(|h| h.request_context()) else { return false };
+        let url = CefString::from(origin);
+        let kind = ContentSettingTypes::CLIPBOARD_READ_WRITE;
+        context.set_content_setting(Some(&url), Some(&url), kind, ContentSettingValues::ALLOW);
         true
     }
 
@@ -263,55 +297,92 @@ impl WebView {
     }
 
     pub fn input(&self, event: InputEvent) {
-        if let InputEvent::Resized { width, height } = event {
-            {
-                let mut s = self.shared.borrow_mut();
-                s.width = width.max(1);
-                s.height = height.max(1);
-            }
-            if let Some(host) = self.host() {
-                host.was_resized();
-            }
-            return;
+        dispatch(&self.shared, event);
+    }
+}
+
+fn host(shared: &SharedRef) -> Option<BrowserHost> {
+    let browser = shared.borrow().browser.clone();
+    browser?.host()
+}
+
+fn dispatch(shared: &SharedRef, event: InputEvent) {
+    if let InputEvent::Resized { width, height } = event {
+        {
+            let mut s = shared.borrow_mut();
+            s.width = width.max(1);
+            s.height = height.max(1);
         }
-        let Some(host) = self.host() else { return };
-        match event {
-            InputEvent::Resized { .. } => unreachable!("handled above"),
-            InputEvent::Focus(focused) => host.set_focus(focused as _),
-            InputEvent::MouseMove { x, y, modifiers } => {
-                host.send_mouse_move_event(Some(&MouseEvent { x, y, modifiers }), 0);
-            }
-            InputEvent::MouseLeave { modifiers } => {
-                host.send_mouse_move_event(Some(&MouseEvent { x: -1, y: -1, modifiers }), 1);
-            }
-            InputEvent::MouseButton { button, pressed, x, y, click_count, modifiers } => {
-                let kind = match button {
-                    MouseButton::Left => MouseButtonType::LEFT,
-                    MouseButton::Middle => MouseButtonType::MIDDLE,
-                    MouseButton::Right => MouseButtonType::RIGHT,
-                    MouseButton::Back => MouseButtonType::BACK,
-                    MouseButton::Forward => MouseButtonType::FORWARD,
-                };
-                host.send_mouse_click_event(Some(&MouseEvent { x, y, modifiers }), kind, (!pressed) as _, click_count);
-            }
-            InputEvent::Wheel { dx, dy, x, y, modifiers } => {
-                host.send_mouse_wheel_event(Some(&MouseEvent { x, y, modifiers }), dx, dy);
-            }
-            InputEvent::Key(key) => send_key(&host, &key),
-            InputEvent::ImePreedit { text, cursor } => {
-                if text.is_empty() {
-                    host.ime_cancel_composition();
-                    return;
-                }
-                // CEF wants UTF-16 offsets; iced gives byte offsets.
-                let utf16 = |byte: usize| text[..byte.min(text.len())].encode_utf16().count() as u32;
-                let selection = cursor.map(|r| cef::Range { from: utf16(r.start), to: utf16(r.end) });
-                host.ime_set_composition(Some(&CefString::from(text.as_str())), None, None, selection.as_ref());
-            }
-            InputEvent::ImeCommit(text) => {
-                host.ime_commit_text(Some(&CefString::from(text.as_str())), None, 0);
-            }
+        if let Some(host) = host(shared) {
+            host.was_resized();
         }
+        return;
+    }
+    // Keep the order: Enter typed right after Ctrl+V must wait for the paste.
+    if let Some(held) = &mut shared.borrow_mut().held {
+        held.push_back(event);
+        return;
+    }
+    let Some(host) = host(shared) else { return };
+    match &event {
+        InputEvent::Key(key) if key.pressed => clipboard::gesture(shared, Some(key)),
+        InputEvent::MouseButton { .. } => clipboard::gesture(shared, None),
+        _ => {}
+    }
+    match event {
+        InputEvent::Resized { .. } => unreachable!("handled above"),
+        InputEvent::Focus(focused) => host.set_focus(focused as _),
+        InputEvent::MouseMove { x, y, modifiers } => {
+            host.send_mouse_move_event(Some(&MouseEvent { x, y, modifiers }), 0);
+        }
+        InputEvent::MouseLeave { modifiers } => {
+            host.send_mouse_move_event(Some(&MouseEvent { x: -1, y: -1, modifiers }), 1);
+        }
+        InputEvent::MouseButton { button, pressed, x, y, click_count, modifiers } => {
+            let kind = match button {
+                MouseButton::Left => MouseButtonType::LEFT,
+                MouseButton::Middle => MouseButtonType::MIDDLE,
+                MouseButton::Right => MouseButtonType::RIGHT,
+                MouseButton::Back => MouseButtonType::BACK,
+                MouseButton::Forward => MouseButtonType::FORWARD,
+            };
+            host.send_mouse_click_event(Some(&MouseEvent { x, y, modifiers }), kind, (!pressed) as _, click_count);
+        }
+        InputEvent::Wheel { dx, dy, x, y, modifiers } => {
+            host.send_mouse_wheel_event(Some(&MouseEvent { x, y, modifiers }), dx, dy);
+        }
+        InputEvent::Key(key) => send_key(&host, &key),
+        InputEvent::Paste { key, data } => match clipboard::paste(shared, data) {
+            Paste::Now => send_key(&host, &key),
+            Paste::Wait => shared.borrow_mut().held = Some(VecDeque::from([InputEvent::Key(key)])),
+            Paste::Drop => {}
+        },
+        InputEvent::ImePreedit { text, cursor } => {
+            if text.is_empty() {
+                host.ime_cancel_composition();
+                return;
+            }
+            // CEF wants UTF-16 offsets; iced gives byte offsets.
+            let utf16 = |byte: usize| text[..byte.min(text.len())].encode_utf16().count() as u32;
+            let selection = cursor.map(|r| cef::Range { from: utf16(r.start), to: utf16(r.end) });
+            host.ime_set_composition(Some(&CefString::from(text.as_str())), None, None, selection.as_ref());
+        }
+        InputEvent::ImeCommit(text) => {
+            host.ime_commit_text(Some(&CefString::from(text.as_str())), None, 0);
+        }
+    }
+}
+
+/// Ends the hold started by a paste: sends the paste key if its content loaded (`ok`),
+/// then everything typed meanwhile, which may include another paste.
+pub(crate) fn release(shared: &SharedRef, ok: bool) {
+    let Some(mut held) = shared.borrow_mut().held.take() else { return };
+    let key = held.pop_front();
+    if ok && let Some(key) = key {
+        dispatch(shared, key);
+    }
+    for event in held {
+        dispatch(shared, event);
     }
 }
 

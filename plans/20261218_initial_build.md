@@ -21,6 +21,8 @@ Cargo workspace, built in phases. One commit per logical change; each phase ends
 - Sidebar with icons and badges, switching, Ctrl+1…9, Ctrl+Tab, Ctrl+R, zoom, find bar (Ctrl+F), Ctrl+W, size and active app saved.
 - One CEF request context per profile (each with its own cache folder). Chrome user agent; Dock's Google sign-in trick.
 - Single instance over D-Bus; `dock <url>` and the `slack://` handler; autostart.
+- Clipboard bridge for text, formatted text and images (`plans/20261224_clipboard_bridge.md`).
+- JS dialogs: `alert()`, `confirm()` and `prompt()`, which the spike suppresses.
 
 **Phase 2: web integration**
 - Badges from page titles; favicons cached, with icon overrides.
@@ -60,7 +62,7 @@ Cargo workspace, built in phases. One commit per logical change; each phase ends
 - Releases, packaging and a website. Sync, accounts in the cloud, telemetry. macOS and Windows.
 
 ## Acceptance criteria
-- [ ] Phase 0 gate passed and written up in `plans/`.
+- [x] Phase 0 gate passed and written up in `plans/`.
 - [ ] Everything Dock does works here: badges, click-through notifications, routing, sign-in, calls with screen share, sleep, pop-outs.
 - [ ] Ideas 1–15 each work as described above.
 - [ ] `cargo test` passes, including the ported Dock routing and badge cases; `cargo clippy` is clean.

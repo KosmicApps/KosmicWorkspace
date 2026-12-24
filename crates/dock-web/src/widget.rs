@@ -11,6 +11,7 @@ use cosmic::iced::{
     Element, Event, Length, Point, Rectangle, Size, keyboard, mouse, window,
 };
 
+use crate::clipboard::{self, ClipboardData};
 use crate::input::{self, InputEvent, MouseButton};
 use crate::surface::Surface;
 
@@ -121,7 +122,7 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for WebViewWi
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _renderer: &cosmic::Renderer,
-        _clipboard: &mut dyn Clipboard,
+        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
     ) {
@@ -225,7 +226,12 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for WebViewWi
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => state.modifiers = *m,
             Event::Keyboard(key) if state.focused => {
                 if let Some(k) = input::key_input(key, state.buttons) {
-                    publish(shell, InputEvent::Key(k));
+                    if clipboard::is_paste(&k) {
+                        let data = ClipboardData::read(clipboard);
+                        publish(shell, InputEvent::Paste { key: k, data });
+                    } else {
+                        publish(shell, InputEvent::Key(k));
+                    }
                     shell.capture_event();
                 }
             }

@@ -53,6 +53,8 @@ pub enum InputEvent {
     /// IME composition in progress. `cursor` is a byte range in `text`.
     ImePreedit { text: String, cursor: Option<Range<usize>> },
     ImeCommit(String),
+    /// A paste key press, with what the system clipboard held at that moment.
+    Paste { key: KeyInput, data: crate::ClipboardData },
 }
 
 #[derive(Debug, Clone, PartialEq)]

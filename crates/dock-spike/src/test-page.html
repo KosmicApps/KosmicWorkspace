@@ -22,6 +22,9 @@
   <input id="text" placeholder="Type here (try accents, emoji, an IME)" size="50"><br>
   <textarea rows="3" cols="60" placeholder="Enter for new lines, Ctrl+A / Ctrl+C / Ctrl+V, Shift+arrows, double/triple click"></textarea>
   <div id="keys" style="font: 12px monospace"></div>
+  <div id="rich" contenteditable style="border: 1px dashed #aaa; min-height: 60px; padding: 8px; margin: 8px 0">Paste formatted text or a screenshot here. <b>Bold</b> and <i>italic</i> to copy out.</div>
+  <button onclick="copyText()">Copy text</button>
+  <button onclick="copyImage()">Copy image</button>
 </section>
 
 <section>
@@ -73,6 +76,20 @@
     $('keys').textContent = `keydown key=${JSON.stringify(e.key)} code=${e.code} keyCode=${e.keyCode} ctrl=${e.ctrlKey} shift=${e.shiftKey}`;
   });
   $('text').addEventListener('compositionupdate', (e) => log('composition: ' + e.data));
+
+  $('rich').addEventListener('paste', (e) => {
+    const d = e.clipboardData;
+    log('pasted: ' + ([...d.types].join(', ') || 'nothing') + [...d.files].map((f) => ` · ${f.type} ${Math.round(f.size / 1024)} KB`).join(''));
+  });
+  const copied = (what, p) => p.then(() => log('copied ' + what), (e) => log('copy failed: ' + e.name + ': ' + e.message));
+  function copyText() { copied('text', navigator.clipboard.writeText('Copied with a button 🎄')); }
+  function copyImage() {
+    const c = new OffscreenCanvas(480, 270);
+    const x = c.getContext('2d');
+    x.fillStyle = '#146b3a'; x.fillRect(0, 0, 480, 270);
+    x.fillStyle = '#fff'; x.font = '40px sans-serif'; x.fillText('Copied from Dock', 70, 150);
+    copied('image', navigator.clipboard.write([new ClipboardItem({ 'image/png': c.convertToBlob() })]));
+  }
 
   function notify() {
     const n = new Notification('Dock spike', { body: 'Click me to come back to this page', tag: 'spike' });

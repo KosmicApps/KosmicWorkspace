@@ -115,6 +115,7 @@ pub fn pump() {
             break;
         }
     }
+    crate::clipboard::poll();
 }
 
 mod glib {
@@ -131,6 +132,7 @@ pub fn is_ready() -> bool {
 
 /// Closes CEF. Every browser must have been closed first.
 pub fn shutdown() {
+    crate::clipboard::stop(pump);
     cef::shutdown();
 }
 

@@ -1,0 +1,63 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Dock clipboard</title><script>
+// Dock's hidden clipboard page; see clipboard.rs. Only the helper browser can reach
+// this address and the ones it calls.
+const TYPES = { text: 'text/plain', html: 'text/html', image: 'image/png' };
+const post = (path, body = '') => fetch(path, { method: 'POST', body });
+
+// Our own writes also fire clipboardchange; the bridge only wants pages' copies.
+let own = 0;
+
+async function toPng(blob) {
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  canvas.getContext('2d').drawImage(bitmap, 0, 0);
+  return canvas.convertToBlob({ type: 'image/png' });
+}
+
+// System → Chromium.
+async function dockLoad(id, kinds) {
+  let error = '';
+  try {
+    const item = {};
+    for (const kind of kinds) {
+      const reply = await fetch(`/in/${id}/${kind}`);
+      if (!reply.ok) throw new Error('job is gone');
+      const from = reply.headers.get('content-type') || '';
+      const blob = new Blob([await reply.arrayBuffer()], { type: kind === 'image' ? from : TYPES[kind] });
+      try {
+        item[TYPES[kind]] = kind === 'image' && !from.startsWith('image/png') ? await toPng(blob) : blob;
+      } catch (e) {
+        if (kinds.length === 1) throw e;
+      }
+    }
+    own = performance.now();
+    await navigator.clipboard.write([new ClipboardItem(item)]);
+  } catch (e) {
+    own = 0;
+    error = String(e);
+  }
+  await post(`/done/${id}`, error);
+}
+
+// Chromium → system.
+async function dockRead(id) {
+  let error = '';
+  try {
+    const items = await navigator.clipboard.read();
+    for (const [kind, type] of Object.entries(TYPES)) {
+      const item = items.find((i) => i.types.includes(type));
+      if (item) await post(`/out/${id}/${kind}`, await (await item.getType(type)).arrayBuffer());
+    }
+  } catch (e) {
+    error = String(e);
+  }
+  await post(`/done/${id}`, error);
+}
+
+navigator.clipboard.addEventListener('clipboardchange', () => {
+  const mine = own && performance.now() - own < 1000;
+  own = 0;
+  if (!mine) post('/changed');
+});
+post('/ready');
+</script>

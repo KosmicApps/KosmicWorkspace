@@ -12,6 +12,7 @@
 //! update loop, and CEF runs its callbacks during that call.
 
 mod brand;
+pub mod clipboard;
 pub mod engine;
 mod handlers;
 pub mod input;
@@ -20,6 +21,7 @@ mod surface;
 mod view;
 pub mod widget;
 
+pub use clipboard::ClipboardData;
 pub use input::InputEvent;
 pub use surface::{Surface, frames_uploaded};
 pub use view::{ShareKind, WebEvent, WebView};

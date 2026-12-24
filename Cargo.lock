@@ -1591,6 +1591,7 @@ dependencies = [
  "iced_wgpu",
  "libcosmic",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
