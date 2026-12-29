@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use cosmic::app::{Core, CosmicFlags};
 use cosmic::dbus_activation::{self, Details};
+use cosmic::iced::core::text::Wrapping;
 use cosmic::iced::keyboard::{self, Key, key::Named};
 use cosmic::iced::{self, Subscription, event, window};
 use cosmic::widget::{self, text_input};
@@ -63,6 +64,9 @@ pub enum Message {
     #[cfg(feature = "script")]
     Script(crate::script::Step),
 }
+
+/// The window's name, shown with the active app's.
+const TITLE: &str = "CosmicWorkspace";
 
 /// One app in the sidebar.
 pub struct Slot {
@@ -291,10 +295,14 @@ impl Dock {
         Task::batch([self.asking_changed(asking), self.retitle()])
     }
 
+    pub fn title(&self) -> String {
+        format!("{TITLE} - {}", self.current().app.name)
+    }
+
     fn retitle(&mut self) -> Task {
-        let name = self.current().app.name.clone();
+        let title = self.title();
         match self.core.main_window_id() {
-            Some(id) => self.set_window_title(format!("{name} — Dock"), id),
+            Some(id) => self.set_window_title(title, id),
             None => Task::none(),
         }
     }
@@ -511,6 +519,12 @@ impl Application for Dock {
             tasks.push(dock.open_link(&link));
         }
         (dock, Task::batch(tasks))
+    }
+
+    /// The title in the window's header. It shows on screen, but pictures taken by the
+    /// `script` feature leave it out.
+    fn header_center(&self) -> Vec<cosmic::Element<'_, Message>> {
+        vec![widget::text::heading(self.title()).wrapping(Wrapping::None).into()]
     }
 
     fn on_window_resize(&mut self, _id: window::Id, width: f32, height: f32) {
