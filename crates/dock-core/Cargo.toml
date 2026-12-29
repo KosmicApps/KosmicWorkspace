@@ -1,0 +1,10 @@
+[package]
+name = "dock-core"
+description = "Dock's rules with no UI or browser: apps, shortcuts and links"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+url = "2"
