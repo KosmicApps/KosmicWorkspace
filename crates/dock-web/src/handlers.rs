@@ -10,7 +10,7 @@ use cosmic::iced::{Rectangle, mouse::Interaction};
 use crate::clipboard::{self, MailRef};
 use crate::renderer::{MSG_NOTIFY, MSG_SHARE};
 use crate::surface::Region;
-use crate::view::{SharedRef, WebEvent};
+use crate::view::{DialogKind, FindResult, PageDialog, SharedRef, WebEvent};
 
 pub(crate) fn client(shared: SharedRef, helper: Option<MailRef>) -> Client {
     DockClient::new(
@@ -19,7 +19,8 @@ pub(crate) fn client(shared: SharedRef, helper: Option<MailRef>) -> Client {
         DockLifeSpanHandler::new(shared.clone()),
         DockLoadHandler::new(shared.clone()),
         DockPermissionHandler::new(shared.clone()),
-        DockJsdialogHandler::new(),
+        DockJsdialogHandler::new(shared.clone()),
+        DockFindHandler::new(shared.clone()),
         DockRequestHandler::new(DockResourceRequestHandler::new(helper)),
         shared,
     )
@@ -41,6 +42,7 @@ wrap_client! {
         load: LoadHandler,
         permission: PermissionHandler,
         jsdialog: JsdialogHandler,
+        find: FindHandler,
         request: RequestHandler,
         shared: SharedRef,
     }
@@ -63,6 +65,9 @@ wrap_client! {
         }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
             Some(self.jsdialog.clone())
+        }
+        fn find_handler(&self) -> Option<FindHandler> {
+            Some(self.find.clone())
         }
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(self.request.clone())
@@ -303,15 +308,30 @@ wrap_life_span_handler! {
             let close = {
                 let mut s = self.shared.borrow_mut();
                 s.browser = Some(browser.clone());
-                s.close_when_created
+                (s.close_when_created, s.hidden, s.focused)
             };
-            if close && let Some(host) = browser.host() {
+            let Some(host) = browser.host() else { return };
+            let (close, hidden, focused) = close;
+            if close {
                 host.close_browser(1);
+                return;
+            }
+            // Asked for before the browser existed.
+            if hidden {
+                host.was_hidden(1);
+            }
+            if focused {
+                host.set_focus(1);
             }
         }
 
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            self.shared.borrow_mut().browser = None;
+            {
+                let mut s = self.shared.borrow_mut();
+                s.browser = None;
+                s.dialog = None;
+            }
+            crate::view::browser_closed();
         }
 
         fn on_before_popup(
@@ -361,8 +381,8 @@ wrap_permission_handler! {
     }
 
     impl PermissionHandler {
-        // Phase 0 grants everything and logs it, to see what sites ask for. Phase 2
-        // replaces this with per-app rules.
+        // Camera, microphone and screen are up to the app. Phase 2 adds per-app rules
+        // for the rest.
         fn on_request_media_access_permission(
             &self,
             browser: Option<&mut Browser>,
@@ -372,6 +392,13 @@ wrap_permission_handler! {
             callback: Option<&mut MediaAccessCallback>,
         ) -> ::std::os::raw::c_int {
             let Some(callback) = callback else { return 0 };
+            let origin = string(requesting_origin);
+            let allow = self.shared.borrow().allow_media.clone();
+            if !allow(&origin) {
+                callback.cancel();
+                tracing::info!("[permission] refused {} for {origin}", media_names(requested_permissions));
+                return 1;
+            }
             callback.cont(requested_permissions);
             // Remember it, so the site's permission checks report "granted" from now on.
             let context = browser.and_then(|b| b.host()).and_then(|h| h.request_context());
@@ -383,7 +410,7 @@ wrap_permission_handler! {
                 }
             }
             push(&self.shared, WebEvent::PermissionGranted {
-                origin: string(requesting_origin),
+                origin,
                 what: format!("media {}", media_names(requested_permissions)),
             });
             1
@@ -398,15 +425,38 @@ wrap_permission_handler! {
             callback: Option<&mut PermissionPromptCallback>,
         ) -> ::std::os::raw::c_int {
             let Some(callback) = callback else { return 0 };
+            let origin = string(requesting_origin);
+            let allow = self.shared.borrow().allow_media.clone();
+            let ordinary = requested_permissions & !(ORDINARY_PERMISSIONS | MEDIA_PERMISSIONS) == 0;
+            if !ordinary || (requested_permissions & MEDIA_PERMISSIONS != 0 && !allow(&origin)) {
+                callback.cont(PermissionRequestResult::DENY);
+                tracing::info!("[permission] refused 0x{requested_permissions:x} for {origin}");
+                return 1;
+            }
             callback.cont(PermissionRequestResult::ACCEPT);
             push(&self.shared, WebEvent::PermissionGranted {
-                origin: string(requesting_origin),
+                origin,
                 what: format!("prompt 0x{requested_permissions:x}"),
             });
             1
         }
     }
 }
+
+const fn bit(kind: sys::cef_permission_request_types_t) -> u32 {
+    kind as u32
+}
+
+/// Permissions every app gets.
+const ORDINARY_PERMISSIONS: u32 = bit(sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_NOTIFICATIONS)
+    | bit(sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_CLIPBOARD)
+    | bit(sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_DISK_QUOTA)
+    | bit(sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_STORAGE_ACCESS)
+    | bit(sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_TOP_LEVEL_STORAGE_ACCESS)
+    | bit(sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_IDENTITY_PROVIDER);
+const MEDIA_PERMISSIONS: u32 = bit(sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_CAMERA_STREAM)
+    | bit(sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_MIC_STREAM)
+    | bit(sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_CAMERA_PAN_TILT_ZOOM);
 
 fn media_names(bits: u32) -> String {
     let names = [(1, "mic"), (2, "camera"), (4, "desktop-audio"), (8, "screen")];
@@ -415,40 +465,80 @@ fn media_names(bits: u32) -> String {
 }
 
 wrap_jsdialog_handler! {
-    struct DockJsdialogHandler;
+    struct DockJsdialogHandler {
+        shared: SharedRef,
+    }
 
     impl JsdialogHandler {
-        // No dialog UI yet: alert/confirm/prompt are suppressed (confirm answers
-        // "cancel"), and "leave page?" prompts let the page go.
+        // The page waits until the app answers with `WebView::answer_dialog`.
         fn on_jsdialog(
             &self,
             _browser: Option<&mut Browser>,
-            _origin_url: Option<&CefString>,
-            _dialog_type: JsdialogType,
-            _message_text: Option<&CefString>,
-            _default_prompt_text: Option<&CefString>,
-            _callback: Option<&mut JsdialogCallback>,
-            suppress_message: Option<&mut ::std::os::raw::c_int>,
+            origin_url: Option<&CefString>,
+            dialog_type: JsdialogType,
+            message_text: Option<&CefString>,
+            default_prompt_text: Option<&CefString>,
+            callback: Option<&mut JsdialogCallback>,
+            _suppress_message: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
-            if let Some(suppress) = suppress_message {
-                *suppress = 1;
-            }
-            0
+            let Some(callback) = callback else { return 0 };
+            let kind = if dialog_type == JsdialogType::ALERT {
+                DialogKind::Alert
+            } else if dialog_type == JsdialogType::CONFIRM {
+                DialogKind::Confirm
+            } else {
+                DialogKind::Prompt(string(default_prompt_text))
+            };
+            let dialog = PageDialog { kind, origin: string(origin_url), message: string(message_text) };
+            self.shared.borrow_mut().dialog = Some((dialog, callback.clone()));
+            1
         }
 
         fn on_before_unload_dialog(
             &self,
             _browser: Option<&mut Browser>,
             _message_text: Option<&CefString>,
-            _is_reload: ::std::os::raw::c_int,
+            is_reload: ::std::os::raw::c_int,
             callback: Option<&mut JsdialogCallback>,
         ) -> ::std::os::raw::c_int {
-            match callback {
-                Some(callback) => {
-                    callback.cont(1, None);
-                    1
-                }
-                None => 0,
+            let Some(callback) = callback else { return 0 };
+            // Chromium no longer passes on the page's own message.
+            let kind = DialogKind::Leave { reload: is_reload == 1 };
+            let dialog = PageDialog { kind, origin: String::new(), message: String::new() };
+            self.shared.borrow_mut().dialog = Some((dialog, callback.clone()));
+            1
+        }
+
+        fn on_reset_dialog_state(&self, _browser: Option<&mut Browser>) {
+            let dialog = self.shared.borrow_mut().dialog.take();
+            drop(dialog);
+        }
+    }
+}
+
+wrap_find_handler! {
+    struct DockFindHandler {
+        shared: SharedRef,
+    }
+
+    impl FindHandler {
+        fn on_find_result(
+            &self,
+            browser: Option<&mut Browser>,
+            _identifier: ::std::os::raw::c_int,
+            count: ::std::os::raw::c_int,
+            _selection_rect: Option<&Rect>,
+            active_match_ordinal: ::std::os::raw::c_int,
+            final_update: ::std::os::raw::c_int,
+        ) {
+            let first = {
+                let mut s = self.shared.borrow_mut();
+                s.find = Some(FindResult { current: active_match_ordinal.max(0) as u32, total: count.max(0) as u32 });
+                // A new search counts the matches but may not select one: step onto it.
+                if final_update == 1 { s.find_first.take().filter(|_| count > 0 && active_match_ordinal == 0) } else { None }
+            };
+            if let (Some((text, forward)), Some(host)) = (first, browser.and_then(|b| b.host())) {
+                host.find(Some(&CefString::from(text.as_str())), forward as _, 0, 1);
             }
         }
     }

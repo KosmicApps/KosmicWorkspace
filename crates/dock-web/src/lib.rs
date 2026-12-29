@@ -24,4 +24,4 @@ pub mod widget;
 pub use clipboard::ClipboardData;
 pub use input::InputEvent;
 pub use surface::{Surface, frames_uploaded};
-pub use view::{ShareKind, WebEvent, WebView};
+pub use view::{DialogKind, FindResult, Options, PageDialog, ShareKind, WebEvent, WebView};

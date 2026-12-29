@@ -1598,6 +1598,7 @@ dependencies = [
  "cef",
  "iced_wgpu",
  "libcosmic",
+ "tokio",
  "tracing",
  "tracing-subscriber",
 ]

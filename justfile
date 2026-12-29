@@ -17,6 +17,10 @@ check:
 clipboard-check:
     cargo run -p dock-web --release --example clipboard_check
 
+# Dialogs, find, permissions, background views and pumping: no window, no real sites.
+shell-check:
+    cargo run -p dock-web --release --example shell_check
+
 # Phase 0 spike. Extra Chromium switches: DOCK_CEF_FLAGS="ozone-platform=x11 …"
 spike *args:
     cargo run -p dock-spike --release -- {{args}}

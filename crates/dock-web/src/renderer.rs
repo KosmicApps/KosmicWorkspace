@@ -64,6 +64,11 @@ wrap_browser_process_handler! {
         fn on_context_initialized(&self) {
             READY.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+
+        // Called from any thread.
+        fn on_schedule_message_pump_work(&self, delay_ms: i64) {
+            crate::engine::schedule(std::time::Duration::from_millis(delay_ms.max(0) as u64));
+        }
     }
 }
 

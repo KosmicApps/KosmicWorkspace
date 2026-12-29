@@ -1,8 +1,13 @@
 //! Starting, pumping and stopping CEF.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use cef::{CefString, ImplCommandLine, args::Args};
+use cosmic::iced::futures::{Stream, stream};
+use tokio::sync::Notify;
 
 use crate::renderer;
 
@@ -102,8 +107,49 @@ pub fn start(config: &Config) -> Result<Startup, String> {
     Ok(Startup::Browser)
 }
 
-/// Runs pending CEF work. Call often (every few ms) from the main thread.
+/// Longest time between pumps, for work CEF doesn't announce (GLib's, for example).
+const IDLE: Duration = Duration::from_millis(100);
+/// Shortest time between pumps, so a busy page can't flood the app with them.
+const BUSY: Duration = Duration::from_millis(4);
+
+/// When CEF next wants to run, if it has said.
+static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
+static WAKE: Notify = Notify::const_new();
+/// A pump was asked for and hasn't run yet.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+/// Asks for a pump after `delay`, replacing any earlier request. Any thread.
+pub(crate) fn schedule(delay: Duration) {
+    *NEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + delay.min(IDLE));
+    WAKE.notify_one();
+}
+
+/// Yields each time the app should call [`pump`]: when CEF has work, and now and then
+/// while idle. Needs a Tokio runtime. Use one at a time.
+pub fn pump_requests() -> impl Stream<Item = ()> {
+    stream::unfold(Instant::now(), |last| async move {
+        loop {
+            let waiting = ASKED.load(Ordering::SeqCst) && last.elapsed() < Duration::from_secs(1);
+            let next = *NEXT.lock().unwrap_or_else(|e| e.into_inner());
+            let due = if waiting { last + Duration::from_secs(1) } else { next.unwrap_or(last + IDLE).max(last + BUSY) };
+            tokio::select! {
+                () = tokio::time::sleep_until(due.into()) => break,
+                () = WAKE.notified() => {}
+            }
+        }
+        *NEXT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        ASKED.store(true, Ordering::SeqCst);
+        Some(((), Instant::now()))
+    })
+}
+
+/// Runs pending CEF work, on the main thread. Call it whenever [`pump_requests`] says,
+/// or every few milliseconds.
 pub fn pump() {
+    // Cleared first: work CEF announces from here on needs another pump.
+    if ASKED.swap(false, Ordering::SeqCst) {
+        WAKE.notify_one();
+    }
     cef::do_message_loop_work();
     // Chrome's own loop also runs GLib's default context; with an external pump nobody
     // does, so GLib callbacks inside Chromium never fire. WebRTC's screen-share portal
@@ -130,9 +176,18 @@ pub fn is_ready() -> bool {
     renderer::READY.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Closes CEF. Every browser must have been closed first.
+/// Closes CEF, after waiting for browsers that were dropped or closed to finish.
 pub fn shutdown() {
-    crate::clipboard::stop(pump);
+    crate::clipboard::stop();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while crate::view::open_browsers() > 0 && Instant::now() < deadline {
+        pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let left = crate::view::open_browsers();
+    if left > 0 {
+        tracing::warn!("[cef] {left} browsers didn't close in time");
+    }
     cef::shutdown();
 }
 

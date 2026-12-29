@@ -237,6 +237,8 @@ pub(crate) fn respond(mail: &MailRef, url: &str, body: Vec<u8>) -> (i32, String,
     let Ok(mut mail) = mail.lock() else { return missing };
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let id = parts.get(1).and_then(|id| id.parse::<u64>().ok());
+    // `poll` acts on what arrives here.
+    crate::engine::schedule(Duration::ZERO);
     match (parts[0], id, parts.get(2)) {
         ("", ..) => return (200, "text/html".into(), HELPER_PAGE.as_bytes().to_vec()),
         ("ready", ..) => mail.ready = true,
@@ -321,15 +323,9 @@ pub(crate) fn start() {
     }));
 }
 
-/// Closes the helper browser. `pump` runs CEF until it has gone.
-pub(crate) fn stop(pump: impl Fn()) {
-    let Some(bridge) = BRIDGE.take() else { return };
-    bridge.helper.close();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while bridge.helper.is_created() && Instant::now() < deadline {
-        pump();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+/// Closes the helper browser.
+pub(crate) fn stop() {
+    drop(BRIDGE.take());
 }
 
 /// Notes a click or key press, which allows the page to copy for a moment.

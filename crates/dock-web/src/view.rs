@@ -1,6 +1,6 @@
 //! One off-screen browser and the state its CEF callbacks fill in.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::rc::Rc;
@@ -38,6 +38,48 @@ pub enum WebEvent {
     Copied(ClipboardData),
 }
 
+/// A dialog the page is waiting on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageDialog {
+    pub kind: DialogKind,
+    /// The page that asked, e.g. `https://example.com/`. Empty for `Leave`.
+    pub origin: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialogKind {
+    Alert,
+    Confirm,
+    /// `prompt()`, with its suggested answer.
+    Prompt(String),
+    /// The page may lose changes if it's left.
+    Leave { reload: bool },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FindResult {
+    /// The highlighted match, from 1 (0 if none).
+    pub current: u32,
+    pub total: u32,
+}
+
+/// How to open a [`WebView`].
+pub struct Options<'a> {
+    pub url: &'a str,
+    /// Folder for cookies and storage, directly inside the engine's root cache (Chrome
+    /// rejects deeper ones). Views with the same folder share sign-ins; `None` keeps
+    /// everything in memory.
+    pub profile: Option<&'a Path>,
+    /// Logical pixels.
+    pub size: (u32, u32),
+    pub scale: f32,
+    /// Start in the background, without painting.
+    pub hidden: bool,
+    /// Whether a page (given its origin) may use the camera, microphone and screen.
+    pub allow_media: Rc<dyn Fn(&str) -> bool>,
+}
+
 /// What the user chose to share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShareKind {
@@ -63,6 +105,13 @@ pub(crate) struct Shared {
     /// Set by `on_after_created`: browsers are created asynchronously, because a new
     /// profile's request context loads in the background.
     pub browser: Option<Browser>,
+    pub hidden: bool,
+    pub focused: bool,
+    pub allow_media: Rc<dyn Fn(&str) -> bool>,
+    pub dialog: Option<(PageDialog, JsdialogCallback)>,
+    pub find: Option<FindResult>,
+    /// A search that hasn't selected its first match yet, and its direction.
+    pub find_first: Option<(String, bool)>,
     /// Asked to close before the browser existed.
     pub close_when_created: bool,
     /// Input waiting for a paste to load; the first entry is the paste key.
@@ -71,6 +120,19 @@ pub(crate) struct Shared {
 
 pub(crate) type SharedRef = Rc<RefCell<Shared>>;
 
+thread_local! {
+    /// Browsers asked for and not closed yet.
+    static OPEN: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) fn open_browsers() -> usize {
+    OPEN.get()
+}
+
+pub(crate) fn browser_closed() {
+    OPEN.set(OPEN.get().saturating_sub(1));
+}
+
 pub struct WebView {
     shared: SharedRef,
     surface: Surface,
@@ -78,27 +140,21 @@ pub struct WebView {
 
 impl WebView {
     /// Starts creating a browser showing `url`. It appears a moment later; until then
-    /// input and navigation are ignored. `profile` is the folder for this browser's
-    /// cookies and storage, directly inside the engine's root cache (Chrome rejects
-    /// deeper ones); `None` means in-memory only.
-    pub fn new(url: &str, profile: Option<&Path>, width: u32, height: u32, scale: f32) -> Option<Self> {
+    /// navigation and most input are ignored.
+    pub fn new(options: Options) -> Option<Self> {
         crate::clipboard::start();
-        Self::create(url, profile, width, height, scale, None)
+        Self::create(options, None)
     }
 
     /// The clipboard bridge's hidden browser, in its own in-memory profile.
     pub(crate) fn clipboard_helper(url: &str, mail: MailRef) -> Option<Self> {
-        Self::create(url, None, 16, 16, 1.0, Some(mail))
+        let options =
+            Options { url, profile: None, size: (16, 16), scale: 1.0, hidden: false, allow_media: Rc::new(|_| false) };
+        Self::create(options, Some(mail))
     }
 
-    fn create(
-        url: &str,
-        profile: Option<&Path>,
-        width: u32,
-        height: u32,
-        scale: f32,
-        helper: Option<MailRef>,
-    ) -> Option<Self> {
+    fn create(options: Options, helper: Option<MailRef>) -> Option<Self> {
+        let Options { url, profile, size: (width, height), scale, hidden, allow_media } = options;
         let shared = Rc::new(RefCell::new(Shared {
             width: width.max(1),
             height: height.max(1),
@@ -110,6 +166,12 @@ impl WebView {
             events: Vec::new(),
             frames_painted: 0,
             browser: None,
+            hidden,
+            focused: false,
+            allow_media,
+            dialog: None,
+            find: None,
+            find_first: None,
             close_when_created: false,
             held: None,
         }));
@@ -143,6 +205,9 @@ impl WebView {
             None,
             context.as_mut(),
         );
+        if started == 1 {
+            OPEN.set(OPEN.get() + 1);
+        }
         let surface = Surface::new(shared.borrow().frame.clone());
         (started == 1).then_some(Self { shared, surface })
     }
@@ -155,18 +220,18 @@ impl WebView {
         host(&self.shared)
     }
 
-    /// Records camera, microphone and notification permission as allowed for
-    /// `origin` (e.g. `https://meet.google.com`), so the page's permission checks say
-    /// "granted". Sites like Meet otherwise wait for Chrome's own permission bubble,
+    /// Records notification permission, and with `media` camera and microphone too, as
+    /// allowed for `origin` (e.g. `https://meet.google.com`), so the page's permission
+    /// checks say "granted". Sites like Meet otherwise wait for Chrome's own permission bubble,
     /// which an embedded browser never shows. Call once [`is_created`](Self::is_created).
-    pub fn allow_site(&self, origin: &str) -> bool {
+    pub fn allow_site(&self, origin: &str, media: bool) -> bool {
         let Some(context) = self.host().and_then(|h| h.request_context()) else { return false };
         let url = CefString::from(origin);
-        for kind in [
-            ContentSettingTypes::MEDIASTREAM_CAMERA,
-            ContentSettingTypes::MEDIASTREAM_MIC,
-            ContentSettingTypes::NOTIFICATIONS,
-        ] {
+        let mut kinds = vec![ContentSettingTypes::NOTIFICATIONS];
+        if media {
+            kinds.extend([ContentSettingTypes::MEDIASTREAM_CAMERA, ContentSettingTypes::MEDIASTREAM_MIC]);
+        }
+        for kind in kinds {
             context.set_content_setting(Some(&url), Some(&url), kind, ContentSettingValues::ALLOW);
         }
         true
@@ -261,6 +326,61 @@ impl WebView {
         }
     }
 
+    /// Stops painting while the view is in the background. The page keeps running.
+    pub fn set_hidden(&self, hidden: bool) {
+        let changed = std::mem::replace(&mut self.shared.borrow_mut().hidden, hidden) != hidden;
+        if changed && let Some(host) = self.host() {
+            host.was_hidden(hidden as _);
+            if !hidden {
+                host.invalidate(PaintElementType::VIEW);
+            }
+        }
+    }
+
+    /// The dialog the page is waiting on, if any. Answer with
+    /// [`answer_dialog`](Self::answer_dialog).
+    pub fn dialog(&self) -> Option<PageDialog> {
+        self.shared.borrow().dialog.as_ref().map(|(dialog, _)| dialog.clone())
+    }
+
+    pub fn has_dialog(&self) -> bool {
+        self.shared.borrow().dialog.is_some()
+    }
+
+    /// `text` is the answer to a `prompt()`.
+    pub fn answer_dialog(&self, ok: bool, text: Option<&str>) {
+        let dialog = self.shared.borrow_mut().dialog.take();
+        if let Some((_, callback)) = dialog {
+            callback.cont(ok as _, text.map(CefString::from).as_ref());
+        }
+    }
+
+    /// Highlights `text` in the page. `again` moves on from the current match of the
+    /// same text. Results arrive in [`find_result`](Self::find_result).
+    pub fn find(&self, text: &str, forward: bool, again: bool) {
+        if text.is_empty() {
+            self.stop_find();
+        } else if let Some(host) = self.host() {
+            self.shared.borrow_mut().find_first = (!again).then(|| (text.to_string(), forward));
+            host.find(Some(&CefString::from(text)), forward as _, 0, again as _);
+        }
+    }
+
+    pub fn stop_find(&self) {
+        {
+            let mut s = self.shared.borrow_mut();
+            s.find = None;
+            s.find_first = None;
+        }
+        if let Some(host) = self.host() {
+            host.stop_finding(1);
+        }
+    }
+
+    pub fn find_result(&self) -> Option<FindResult> {
+        self.shared.borrow().find
+    }
+
     pub fn execute_js(&self, code: &str) {
         if let Some(frame) = self.browser().and_then(|b| b.main_frame()) {
             frame.execute_java_script(Some(&CefString::from(code)), Some(&CefString::from("dock://app")), 1);
@@ -310,13 +430,19 @@ fn dispatch(shared: &SharedRef, event: InputEvent) {
     if let InputEvent::Resized { width, height } = event {
         {
             let mut s = shared.borrow_mut();
-            s.width = width.max(1);
-            s.height = height.max(1);
+            let size = (width.max(1), height.max(1));
+            if size == (s.width, s.height) {
+                return;
+            }
+            (s.width, s.height) = size;
         }
         if let Some(host) = host(shared) {
             host.was_resized();
         }
         return;
+    }
+    if let InputEvent::Focus(focused) = event {
+        shared.borrow_mut().focused = focused;
     }
     // Keep the order: Enter typed right after Ctrl+V must wait for the paste.
     if let Some(held) = &mut shared.borrow_mut().held {

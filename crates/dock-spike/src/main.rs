@@ -9,13 +9,14 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use cosmic::app::{Core, Settings};
 use cosmic::iced::{self, Length, Subscription, mouse};
 use cosmic::widget::{self, button, text, text_input};
 use cosmic::{Application, Element, Task};
-use dock_web::{InputEvent, ShareKind, WebEvent, WebView, engine, widget::web_view};
+use dock_web::{InputEvent, Options, ShareKind, WebEvent, WebView, engine, widget::web_view};
 
 const TEST_PAGE: &str = include_str!("test-page.html");
 const LOG_LINES: usize = 6;
@@ -303,7 +304,15 @@ impl Application for Spike {
                 // Wait for the window's scale so the first frame is already sharp.
                 if self.view.is_none() && self.scale_known && engine::is_ready() {
                     let scale = self.scale();
-                    self.view = WebView::new(&self.flags.start_url, Some(&self.flags.profile), 1024, 700, scale);
+                    self.view = WebView::new(Options {
+                        url: &self.flags.start_url,
+                        profile: Some(&self.flags.profile),
+                        size: (1024, 700),
+                        scale,
+                        hidden: false,
+                        // Grants everything, to see what sites ask for.
+                        allow_media: Rc::new(|_| true),
+                    });
                     let ok = self.view.is_some();
                     self.log(format!("[spike] browser requested: {ok} (scale {scale})"));
                     if !ok {
@@ -318,7 +327,7 @@ impl Application for Spike {
                         Ok(list) => list.split_whitespace().map(String::from).collect(),
                         Err(_) => TRUSTED_SITES.iter().map(|s| s.to_string()).collect(),
                     };
-                    self.sites_allowed = sites.iter().all(|site| view.allow_site(site));
+                    self.sites_allowed = sites.iter().all(|site| view.allow_site(site, true));
                     let ok = self.sites_allowed;
                     self.log(format!("[permission] camera/mic/notifications allowed for {} sites: {ok}", TRUSTED_SITES.len()));
                 }

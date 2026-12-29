@@ -2,12 +2,13 @@
 //! and never touches the system clipboard: `Paste` events carry made-up contents and
 //! `Copied` events are only inspected. Exits with 1 if anything fails.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dock_web::clipboard::Image;
 use dock_web::input::{KeyInput, MouseButton, flags};
-use dock_web::{ClipboardData, InputEvent, WebEvent, WebView, engine};
+use dock_web::{ClipboardData, InputEvent, Options, WebEvent, WebView, engine};
 
 const PAGE: &str = r#"<!DOCTYPE html><meta charset=utf-8>
 <textarea id=t style="position:fixed;inset:0;width:100%;height:100%"></textarea><script>
@@ -144,7 +145,7 @@ fn main() {
     let page = root.join("page.html");
     std::fs::write(&page, PAGE).expect("write the page");
     let url = format!("file://{}", page.display());
-    let view = |p: &str| WebView::new(&url, Some(&root.join(p)), 400, 300, 1.0).expect("a browser");
+    let view = |p: &str| WebView::new(Options { url: &url, profile: Some(&root.join(p)), size: (400, 300), scale: 1.0, hidden: false, allow_media: Rc::new(|_| false) }).expect("a browser");
     let views = vec![view("profile-a"), view("profile-b")];
     let mut c = Check { views, console: Vec::new(), copied: Vec::new(), failures: 0 };
     c.until(|c| c.views.iter().all(WebView::is_created));
