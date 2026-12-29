@@ -1,8 +1,8 @@
-//! Dock: web apps side by side in one COSMIC window.
+//! CosmicWorkspace: web apps side by side in one COSMIC window.
 //!
-//! `dock` starts it or raises the running one; `dock <url>` also opens an `https://` or
+//! `cosmic-workspace` starts it or raises the running one; `cosmic-workspace <url>` also opens an `https://` or
 //! `slack://` link in the app it belongs to. Extra Chromium switches can be passed in
-//! `DOCK_CEF_FLAGS`.
+//! `COSMIC_WORKSPACE_CEF_FLAGS`.
 
 mod instance;
 #[cfg(feature = "script")]
@@ -18,13 +18,13 @@ use cosmic::app::Settings;
 use cosmic::iced::Size;
 use dock_web::engine;
 
-pub const APP_ID: &str = "dev.kirkdiamond.Dock";
+pub const APP_ID: &str = "dev.kirkdiamond.CosmicWorkspace";
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "dock=info,dock_core=info,dock_web=info".into()),
+                .unwrap_or_else(|_| "cosmic_workspace=info,dock_core=info,dock_web=info".into()),
         )
         .init();
 
@@ -44,7 +44,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let switches: Vec<String> = std::env::var("DOCK_CEF_FLAGS")
+    let switches: Vec<String> = std::env::var("COSMIC_WORKSPACE_CEF_FLAGS")
         .unwrap_or_default()
         .split_whitespace()
         .map(|s| s.trim_start_matches('-').to_string())
@@ -52,7 +52,7 @@ fn main() -> ExitCode {
     let config = engine::Config {
         root_cache: root.clone(),
         extra_switches: engine::default_switches(&switches, engine::is_wayland()),
-        verbose: std::env::var_os("DOCK_CEF_VERBOSE").is_some(),
+        verbose: std::env::var_os("COSMIC_WORKSPACE_CEF_VERBOSE").is_some(),
     };
     match engine::start(&config) {
         Ok(engine::Startup::Helper(code)) => return ExitCode::from(code as u8),
@@ -75,7 +75,7 @@ fn main() -> ExitCode {
 }
 
 fn fail(message: &str) -> ExitCode {
-    eprintln!("dock: {message}");
+    eprintln!("cosmic-workspace: {message}");
     ExitCode::FAILURE
 }
 
@@ -86,5 +86,5 @@ fn data_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::home_dir().map(|h| h.join(".local/share")))
-        .map(|p| p.join("cosmic-ext-dock"))
+        .map(|p| p.join("cosmic-workspace"))
 }

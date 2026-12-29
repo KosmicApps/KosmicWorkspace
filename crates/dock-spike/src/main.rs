@@ -1,7 +1,7 @@
 //! Phase 0 spike: one libcosmic window showing web pages through off-screen CEF.
 //!
 //! Run with `just spike` (sets `CEF_PATH`/`LD_LIBRARY_PATH`). Extra Chromium switches
-//! can be passed in `DOCK_CEF_FLAGS`, e.g. `DOCK_CEF_FLAGS="ozone-platform=x11"`.
+//! can be passed in `COSMIC_WORKSPACE_CEF_FLAGS`, e.g. `COSMIC_WORKSPACE_CEF_FLAGS="ozone-platform=x11"`.
 //!
 //! Debugging aids: `DOCK_SPIKE_DUMP=frame.ppm` saves the page's frame 5 s after start,
 //! and `DOCK_SPIKE_EVAL='js'` runs a script in the page at that moment.
@@ -70,7 +70,7 @@ fn main() {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir)
         .join("dock-spike");
-    let user_switches: Vec<String> = std::env::var("DOCK_CEF_FLAGS")
+    let user_switches: Vec<String> = std::env::var("COSMIC_WORKSPACE_CEF_FLAGS")
         .unwrap_or_default()
         .split_whitespace()
         .map(|s| s.trim_start_matches('-').to_string())
@@ -80,7 +80,7 @@ fn main() {
     let config = engine::Config {
         root_cache: root.clone(),
         extra_switches,
-        verbose: std::env::var_os("DOCK_CEF_VERBOSE").is_some(),
+        verbose: std::env::var_os("COSMIC_WORKSPACE_CEF_VERBOSE").is_some(),
     };
     match engine::start(&config) {
         Ok(engine::Startup::Helper(code)) => std::process::exit(code),
@@ -260,7 +260,7 @@ impl Application for Spike {
     type Flags = Flags;
     type Message = Message;
 
-    const APP_ID: &'static str = "dev.kirkdiamond.DockSpike";
+    const APP_ID: &'static str = "dev.kirkdiamond.CosmicWorkspaceSpike";
 
     fn core(&self) -> &Core {
         &self.core

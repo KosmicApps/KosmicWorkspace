@@ -306,7 +306,7 @@ pub(crate) fn start() {
     }
     let mail = MailRef::default();
     let Some(helper) = WebView::clipboard_helper(&format!("{HELPER_ORIGIN}/"), mail.clone()) else {
-        tracing::warn!("[clipboard] couldn't start the helper; copy and paste stay inside Dock");
+        tracing::warn!("[clipboard] couldn't start the helper; copy and paste stay inside the app");
         return;
     };
     BRIDGE.set(Some(Bridge {

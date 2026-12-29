@@ -1320,6 +1320,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmic-workspace"
+version = "0.1.0"
+dependencies = [
+ "dock-core",
+ "dock-web",
+ "libcosmic",
+ "serde",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "zbus 6.7.0",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1570,21 +1585,6 @@ dependencies = [
  "raw-window-handle",
  "smithay-client-toolkit",
  "smithay-clipboard",
-]
-
-[[package]]
-name = "dock"
-version = "0.1.0"
-dependencies = [
- "dock-core",
- "dock-web",
- "libcosmic",
- "serde",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
- "zbus 6.7.0",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 //! Settings and saved state, both through `cosmic-config`.
 //!
-//! Settings are in `~/.config/cosmic/dev.kirkdiamond.Dock/v1/`: `apps` lists the web
+//! Settings are in `~/.config/cosmic/dev.kirkdiamond.CosmicWorkspace/v1/`: `apps` lists the web
 //! apps and `autostart` is `true` or `false`. Changes apply at the next start.
 
 use std::collections::BTreeMap;
@@ -67,7 +67,7 @@ impl Store {
             }
             Err(e) => problem = Some(e.to_string()),
         }
-        let problem = problem.map(|p| format!("The app list has a mistake, so Dock is using its defaults: {p}"));
+        let problem = problem.map(|p| format!("The app list has a mistake, so CosmicWorkspace is using its defaults: {p}"));
         if let Some(p) = &problem {
             tracing::warn!("[config] {p}");
         }
@@ -91,7 +91,7 @@ impl Store {
     }
 }
 
-/// Adds or removes Dock's autostart entry. `DOCK_LAUNCHER` is set by the installed
+/// Adds or removes the app's autostart entry. `COSMIC_WORKSPACE_LAUNCHER` is set by the installed
 /// launcher, which knows where CEF is; without it there's nothing safe to start.
 fn sync_autostart(enabled: bool) {
     let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
@@ -101,13 +101,13 @@ fn sync_autostart(enabled: bool) {
         return;
     };
     let file = config.join("autostart").join(format!("{APP_ID}.desktop"));
-    let result = match (enabled, std::env::var("DOCK_LAUNCHER")) {
+    let result = match (enabled, std::env::var("COSMIC_WORKSPACE_LAUNCHER")) {
         (false, _) if !file.exists() => Ok(()),
         (false, _) => std::fs::remove_file(&file),
         (true, Ok(launcher)) => std::fs::create_dir_all(config.join("autostart"))
             .and_then(|()| std::fs::write(&file, autostart_entry(&launcher))),
         (true, Err(_)) => {
-            tracing::warn!("[autostart] only works for the installed Dock (`just install`)");
+            tracing::warn!("[autostart] only works for the installed app (`just install`)");
             Ok(())
         }
     };
@@ -117,5 +117,5 @@ fn sync_autostart(enabled: bool) {
 }
 
 fn autostart_entry(launcher: &str) -> String {
-    format!("[Desktop Entry]\nType=Application\nName=Dock\nExec=\"{launcher}\"\nIcon={APP_ID}\n")
+    format!("[Desktop Entry]\nType=Application\nName=CosmicWorkspace\nExec=\"{launcher}\"\nIcon={APP_ID}\n")
 }

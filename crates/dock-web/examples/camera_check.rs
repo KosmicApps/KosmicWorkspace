@@ -1,5 +1,5 @@
 //! Checks that camera video plays in a web view. Uses Chromium's fake camera, never a
-//! real one, and no window. Run with `just camera-check`. Set `DOCK_CEF_VERBOSE` to see
+//! real one, and no window. Run with `just camera-check`. Set `COSMIC_WORKSPACE_CEF_VERBOSE` to see
 //! the GPU process's own log.
 
 use std::path::Path;
@@ -87,7 +87,7 @@ fn main() {
     let config = engine::Config {
         root_cache: root.clone(),
         extra_switches: engine::default_switches(&["use-fake-device-for-media-stream".into()], false),
-        verbose: std::env::var_os("DOCK_CEF_VERBOSE").is_some(),
+        verbose: std::env::var_os("COSMIC_WORKSPACE_CEF_VERBOSE").is_some(),
     };
     match engine::start(&config) {
         Ok(engine::Startup::Helper(code)) => std::process::exit(code),

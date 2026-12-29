@@ -96,7 +96,7 @@ pub struct Dock {
     store: Store,
     pub slots: Vec<Slot>,
     pub active: usize,
-    /// Whether keys go to the page rather than Dock's own fields.
+    /// Whether keys go to the page rather than the app's own fields.
     page_focused: bool,
     window_focused: bool,
     os_scale: Option<f32>,
@@ -186,7 +186,7 @@ impl Dock {
         if slot.view.is_none() {
             // Not again on every pump.
             slot.wanted = false;
-            self.notice = Some(format!("{} couldn't be opened. Restart Dock to try again.", self.slots[i].app.name));
+            self.notice = Some(format!("{} couldn't be opened. Restart CosmicWorkspace to try again.", self.slots[i].app.name));
         }
         if i == self.active {
             self.sync_focus();
@@ -681,7 +681,7 @@ pub fn is_shortcut(event: &keyboard::Event) -> bool {
 /// Other programs must not pick up CEF's own copies of system libraries.
 fn command(program: &str) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
-    command.env_remove("LD_LIBRARY_PATH").env_remove("CEF_PATH").env_remove("DOCK_LAUNCHER");
+    command.env_remove("LD_LIBRARY_PATH").env_remove("CEF_PATH").env_remove("COSMIC_WORKSPACE_LAUNCHER");
     command
 }
 
@@ -694,7 +694,7 @@ async fn open_in_browser(url: String) {
 /// Shows a desktop notification and waits. Returns whether it was clicked.
 async fn show_notification(title: String, body: String) -> bool {
     let out = command("notify-send")
-        .args(["--app-name=Dock", "--action=default=Open", "--wait", "--", &title, &body])
+        .args(["--app-name=CosmicWorkspace", "--action=default=Open", "--wait", "--", &title, &body])
         .output()
         .await;
     out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "default")

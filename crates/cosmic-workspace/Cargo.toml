@@ -1,5 +1,5 @@
 [package]
-name = "dock"
+name = "cosmic-workspace"
 description = "Web apps side by side in one COSMIC window"
 version.workspace = true
 edition.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [features]
-# Drives the app from `DOCK_SCRIPT` and saves pictures of its own window, for checks.
+# Drives the app from `COSMIC_WORKSPACE_SCRIPT` and saves pictures of its own window, for checks.
 script = []
 
 [dependencies]
