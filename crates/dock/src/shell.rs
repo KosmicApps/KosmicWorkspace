@@ -127,6 +127,10 @@ impl Dock {
         self.os_scale.unwrap_or(1.0) * self.core.scale_factor()
     }
 
+    pub fn is_maximized(&self) -> bool {
+        self.core.window.is_maximized
+    }
+
     /// Tells the active page whether it has the keyboard.
     fn sync_focus(&self) {
         if let Some(v) = self.view() {

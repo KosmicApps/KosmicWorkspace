@@ -1,5 +1,6 @@
 //! What the window looks like.
 
+use cosmic::cosmic_theme::Density;
 use cosmic::iced::widget::{opaque, stack};
 use cosmic::iced::{Alignment, Background, Border, Color, Length, mouse};
 use cosmic::widget::{self, button, container, icon, text, text_input, tooltip};
@@ -11,7 +12,7 @@ use url::Url;
 use crate::shell::{Dock, Message, Slot, is_shortcut};
 
 const SIDEBAR: f32 = 64.0;
-/// Space between the page and the window's edges.
+/// Space to the right of the page, on top of the 8 px COSMIC adds itself.
 const GAP: u16 = 8;
 const TILE: f32 = 32.0;
 /// Longest dialog text shown, so its buttons stay on screen.
@@ -24,8 +25,19 @@ pub fn window(dock: &Dock) -> Element<'_, Message> {
     }
     widget::row::with_capacity(2)
         .push(widget::scrollable(sidebar.width(SIDEBAR)).width(SIDEBAR).height(Length::Fill))
-        .push(container(page(dock)).padding([0, GAP, GAP, 0]).width(Length::Fill).height(Length::Fill))
+        .push(container(page(dock)).padding([0, GAP, bottom_band(dock.is_maximized()), 0]).width(Length::Fill).height(Length::Fill))
         .into()
+}
+
+/// Space below the page, as tall as COSMIC's title bar so the page sits evenly between
+/// the two. Status indicators can go here. Heights are from libcosmic's `header_bar`,
+/// which leaves out the window's 1 px border unless it's maximised.
+fn bottom_band(maximized: bool) -> u16 {
+    let height = match cosmic::config::header_size() {
+        Density::Compact => 40,
+        Density::Standard | Density::Spacious => 48,
+    };
+    if maximized { height } else { height - 1 }
 }
 
 fn app_button(i: usize, slot: &Slot, active: bool) -> Element<'_, Message> {
