@@ -1,0 +1,26 @@
+[package]
+name = "dock"
+description = "Web apps side by side in one COSMIC window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Drives the app from `DOCK_SCRIPT` and saves pictures of its own window, for checks.
+script = []
+
+[dependencies]
+dock-core = { path = "../dock-core" }
+dock-web = { path = "../dock-web" }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["process", "time"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url = "2"
+# The version libcosmic uses.
+zbus = { version = "6", default-features = false, features = ["tokio"] }
+
+[dependencies.libcosmic]
+workspace = true
+features = ["winit", "tokio", "wayland", "wgpu", "multi-window", "single-instance"]

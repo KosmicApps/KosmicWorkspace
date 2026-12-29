@@ -1,0 +1,215 @@
+//! What the window looks like.
+
+use cosmic::iced::widget::{opaque, stack};
+use cosmic::iced::{Alignment, Background, Border, Color, Length, mouse};
+use cosmic::widget::{self, button, container, icon, text, text_input, tooltip};
+use cosmic::{Element, theme};
+use dock_core::apps;
+use dock_web::{DialogKind, PageDialog, ShareKind, WebView, widget::web_view};
+use url::Url;
+
+use crate::shell::{Dock, Message, Slot, is_shortcut};
+
+const SIDEBAR: f32 = 64.0;
+/// Space between the page and the window's edges.
+const GAP: u16 = 8;
+const TILE: f32 = 32.0;
+/// Longest dialog text shown, so its buttons stay on screen.
+const MESSAGE_LIMIT: usize = 600;
+
+pub fn window(dock: &Dock) -> Element<'_, Message> {
+    let mut sidebar = widget::column::with_capacity(dock.slots.len()).spacing(8).align_x(Alignment::Center);
+    for (i, slot) in dock.slots.iter().enumerate() {
+        sidebar = sidebar.push(app_button(i, slot, i == dock.active));
+    }
+    widget::row::with_capacity(2)
+        .push(widget::scrollable(sidebar.width(SIDEBAR)).width(SIDEBAR).height(Length::Fill))
+        .push(container(page(dock)).padding([0, GAP, GAP, 0]).width(Length::Fill).height(Length::Fill))
+        .into()
+}
+
+fn app_button(i: usize, slot: &Slot, active: bool) -> Element<'_, Message> {
+    let [r, g, b] = apps::rgb(&slot.app.color).unwrap_or([0x60, 0x60, 0x60]);
+    // Faded until it's loaded.
+    let alpha = if slot.view.is_some() { 1.0 } else { 0.5 };
+    let color = Color::from_rgba8(r, g, b, alpha);
+    let letter = slot.app.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+    let tile = container(text::heading(letter).class(theme::Text::Color(Color::WHITE)))
+        .center_x(TILE)
+        .center_y(TILE)
+        .class(theme::Container::custom(move |theme| container::Style {
+            background: Some(Background::Color(color)),
+            border: Border { radius: theme.cosmic().corner_radii.radius_s.into(), ..Default::default() },
+            ..Default::default()
+        }));
+    // The corner is where badges go. For now it says an app is waiting for an answer.
+    let dot = (!active && slot.is_asking()).then(|| {
+        container(filled(10.0, 10.0, 5.0, |t| t.cosmic().accent_color().into()))
+            .align_x(Alignment::End)
+            .width(TILE)
+    });
+    let button = button::custom(stack![tile].push(dot))
+        .padding(8)
+        .class(theme::Button::Icon)
+        .selected(active)
+        .on_press(Message::Activate(i));
+    let marker: Element<'_, Message> = if active {
+        filled(4.0, 24.0, 2.0, |t| t.cosmic().accent_color().into())
+    } else {
+        widget::space::horizontal().width(4.0).into()
+    };
+    let tip = if i < 9 { format!("{} (Ctrl+{})", slot.app.name, i + 1) } else { slot.app.name.clone() };
+    widget::row::with_capacity(3)
+        .width(SIDEBAR)
+        .align_y(Alignment::Center)
+        .push(marker)
+        .push(container(tooltip(button, text::body(tip), tooltip::Position::Right)).center_x(Length::Fill))
+        .push(widget::space::horizontal().width(4.0))
+        .into()
+}
+
+fn filled<'a>(width: f32, height: f32, radius: f32, color: fn(&cosmic::Theme) -> Color) -> Element<'a, Message> {
+    container(widget::space::horizontal())
+        .width(width)
+        .height(height)
+        .class(theme::Container::custom(move |theme| container::Style {
+            background: Some(Background::Color(color(theme))),
+            border: Border { radius: radius.into(), ..Default::default() },
+            ..Default::default()
+        }))
+        .into()
+}
+
+/// The same rounding COSMIC gives windows.
+fn page_radius() -> f32 {
+    let radius = theme::active().cosmic().corner_radii.radius_s[0];
+    if radius < 4.0 { radius } else { radius + 4.0 }
+}
+
+fn page(dock: &Dock) -> Element<'_, Message> {
+    let slot = dock.current();
+    let view = slot.view.as_ref();
+    let radius = page_radius();
+    let (cursor, caret) = view.map_or((mouse::Interaction::Idle, None), |v| (v.cursor(), v.ime_caret()));
+    let web = web_view(view.map(WebView::surface), cursor, caret, Message::Input)
+        .radius(radius)
+        .focused(dock.page_has_keyboard())
+        .reserve_keys(is_shortcut);
+
+    let painted = view.is_some_and(|v| v.frames_painted() > 0);
+    let loading = (!painted).then(|| {
+        container(text::body(format!("Opening {}…", slot.app.name)))
+            .center(Length::Fill)
+            .class(rounded(radius, |t| t.cosmic().primary(false).base.into()))
+    });
+    let question = if slot.share.is_some() {
+        Some(share_dialog(&slot.app.name))
+    } else {
+        view.and_then(WebView::dialog).map(|d| page_dialog(d, &dock.answer, dock.answer_id.clone()))
+    };
+    let question = question.map(|dialog| {
+        opaque(
+            container(dialog)
+                .center(Length::Fill)
+                .padding(16)
+                .class(rounded(radius, |_| Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
+        )
+    });
+    stack![]
+        .push(loading)
+        .push(web)
+        .push(dock.find.as_ref().map(|text| find_bar(dock, text)))
+        .push(dock.notice.as_ref().map(|n| notice(n)))
+        .push(question)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn rounded<'a>(radius: f32, color: fn(&cosmic::Theme) -> Color) -> theme::Container<'a> {
+    theme::Container::custom(move |theme| container::Style {
+        background: Some(Background::Color(color(theme))),
+        border: Border { radius: radius.into(), ..Default::default() },
+        ..Default::default()
+    })
+}
+
+fn find_bar<'a>(dock: &'a Dock, text: &'a str) -> Element<'a, Message> {
+    let result = dock.current().view.as_ref().and_then(WebView::find_result).filter(|_| !text.is_empty());
+    let count = result.map_or(String::new(), |r| format!("{} of {}", r.current, r.total));
+    let small = |name: &'static str, message| button::icon(icon::from_name(name)).on_press(message);
+    let bar = widget::row::with_capacity(5)
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .push(
+            text_input("Find in page", text)
+                .id(dock.find_id.clone())
+                .on_input(Message::Find)
+                .on_submit(|_| Message::FindNext { forward: true })
+                .width(220),
+        )
+        .push(text::caption(count).width(64).align_x(Alignment::Center))
+        .push(small("go-up-symbolic", Message::FindNext { forward: false }))
+        .push(small("go-down-symbolic", Message::FindNext { forward: true }))
+        .push(small("window-close-symbolic", Message::FindClose));
+    let bar = opaque(container(bar).padding(8).class(theme::Container::Dialog(false)));
+    container(bar).align_x(Alignment::End).width(Length::Fill).padding(12).into()
+}
+
+fn notice(message: &str) -> Element<'_, Message> {
+    let row = widget::row::with_capacity(2)
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .push(text::body(message))
+        .push(button::text("Dismiss").on_press(Message::DismissNotice));
+    let card = opaque(container(row).padding(12).max_width(560).class(theme::Container::Dialog(false)));
+    container(card).align_x(Alignment::Center).align_y(Alignment::End).width(Length::Fill).height(Length::Fill).padding(16).into()
+}
+
+fn share_dialog(name: &str) -> Element<'_, Message> {
+    widget::dialog()
+        .title(format!("Share your screen with {name}?"))
+        .body("COSMIC asks which one next.")
+        .primary_action(button::suggested("Entire screen").on_press(Message::Share(Some(ShareKind::Screen))))
+        .secondary_action(button::standard("A window").on_press(Message::Share(Some(ShareKind::Window))))
+        .tertiary_action(button::text("Cancel").on_press(Message::Share(None)))
+        .into()
+}
+
+fn page_dialog<'a>(dialog: PageDialog, answer: &'a str, answer_id: widget::Id) -> Element<'a, Message> {
+    let PageDialog { kind, origin, message } = dialog;
+    let host = Url::parse(&origin).ok().and_then(|u| u.host_str().map(String::from));
+    let says = format!("{} says", host.as_deref().unwrap_or("This page"));
+    let mut body: String = message.chars().take(MESSAGE_LIMIT).collect();
+    if body.len() < message.len() {
+        body.push('…');
+    }
+    let yes = |label: &'static str| button::suggested(label).on_press(Message::DialogDone(true));
+    let no = |label: &'static str| button::standard(label).on_press(Message::DialogDone(false));
+    match kind {
+        DialogKind::Alert => widget::dialog().title(says).body(body).primary_action(yes("OK")),
+        DialogKind::Confirm => {
+            widget::dialog().title(says).body(body).primary_action(yes("OK")).secondary_action(no("Cancel"))
+        }
+        DialogKind::Prompt(_) => widget::dialog()
+            .title(says)
+            .body(body)
+            .control(
+                text_input("", answer)
+                    .id(answer_id)
+                    .on_input(Message::Answer)
+                    .on_submit(|_| Message::DialogDone(true)),
+            )
+            .primary_action(yes("OK"))
+            .secondary_action(no("Cancel")),
+        DialogKind::Leave { reload } => {
+            let (title, go) = if reload { ("Reload this page?", "Reload") } else { ("Leave this page?", "Leave") };
+            widget::dialog()
+                .title(title)
+                .body("Changes you made may not be saved.")
+                .primary_action(yes(go))
+                .secondary_action(no("Stay"))
+        }
+    }
+    .into()
+}

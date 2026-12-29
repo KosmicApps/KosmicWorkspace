@@ -50,6 +50,7 @@ Run `just spike` (first time: `just cef` if `~/.local/share/cef` is missing). Re
   - 24 Dec: put off by choice, to test later. Not tested yet.
 - [ ] Google sign-in preset: a Workspace account and a personal account. Watch for "This browser or app may not be secure".
   - 24 Dec: sign-in OK, and the session survived restarts of the spike. Not yet confirmed whether both account types were tried.
+  - 29 Dec: confirmed with a Workspace account. A personal account is assumed to work and gets checked when one is added.
 - [x] Meet preset: join a test call with camera and mic.
 - [x] Meet: video is smooth; sharing a screen works.
 - [x] Meet: sharing a single window, via the spike's screen-or-window bar (18 Dec).

@@ -1573,6 +1573,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dock"
+version = "0.1.0"
+dependencies = [
+ "dock-core",
+ "dock-web",
+ "libcosmic",
+ "serde",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "zbus 6.7.0",
+]
+
+[[package]]
 name = "dock-core"
 version = "0.1.0"
 dependencies = [
@@ -3340,6 +3355,7 @@ dependencies = [
  "log",
  "palette",
  "phf 0.14.0",
+ "ron",
  "roxmltree 0.21.3",
  "rust-embed",
  "serde",

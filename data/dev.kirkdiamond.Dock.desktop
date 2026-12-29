@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Dock
+Comment=Slack, Gmail, Calendar, WhatsApp and Meet in one window
+Exec="@HOME@/.local/bin/cosmic-ext-dock" %u
+Icon=dev.kirkdiamond.Dock
+Terminal=false
+Categories=Network;Chat;Email;
+Keywords=slack;gmail;whatsapp;calendar;meet;
+StartupNotify=true
+SingleMainWindow=true
+MimeType=x-scheme-handler/slack;
