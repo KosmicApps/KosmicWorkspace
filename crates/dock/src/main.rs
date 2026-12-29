@@ -65,7 +65,8 @@ fn main() -> ExitCode {
     let settings = Settings::default().size(size).size_limits(cosmic::iced::Limits::NONE.min_width(480.0).min_height(360.0));
     let result = cosmic::app::run_single_instance::<shell::Dock>(settings, shell::Flags { root, store, link });
 
-    // The window has gone and its browsers are closing; this waits for them.
+    // Normally `Dock` shuts CEF down and exits as it's dropped. This is for when the
+    // window never opened.
     engine::shutdown();
     match result {
         Ok(()) => ExitCode::SUCCESS,

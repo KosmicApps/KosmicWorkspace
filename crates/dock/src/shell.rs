@@ -436,6 +436,15 @@ impl Dock {
 impl Drop for Dock {
     fn drop(&mut self) {
         self.save();
+        if std::thread::panicking() {
+            return;
+        }
+        // Finish here, while the Wayland connection is still open. iced never stops its
+        // Wayland thread, so once the event loop closes the connection that thread can
+        // crash the program, possibly before the profiles are saved.
+        self.slots.clear();
+        dock_web::engine::shutdown();
+        std::process::exit(0);
     }
 }
 
