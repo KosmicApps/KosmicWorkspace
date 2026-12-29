@@ -13,13 +13,14 @@ const NOTIFICATION_SHIM: &str = include_str!("shims/notification.js");
 const BRAND_SHIM: &str = include_str!("shims/brand.js");
 const DISPLAY_MEDIA_SHIM: &str = include_str!("shims/display_media.js");
 
-pub(crate) fn app(extra_switches: Vec<String>) -> cef::App {
-    DockApp::new(extra_switches)
+pub(crate) fn app(extra_switches: Vec<String>, verbose: bool) -> cef::App {
+    DockApp::new(extra_switches, verbose)
 }
 
 wrap_app! {
     struct DockApp {
         extra_switches: Vec<String>,
+        verbose: bool,
     }
 
     impl App {
@@ -49,7 +50,7 @@ wrap_app! {
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            Some(DockBrowserProcessHandler::new())
+            Some(DockBrowserProcessHandler::new(self.verbose))
         }
     }
 }
@@ -58,9 +59,27 @@ wrap_app! {
 pub(crate) static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 wrap_browser_process_handler! {
-    struct DockBrowserProcessHandler;
+    struct DockBrowserProcessHandler {
+        verbose: bool,
+    }
 
     impl BrowserProcessHandler {
+        // During video calls Chromium's GPU process logs "Could not find or create a
+        // backing for stream kMemory" for every frame, then takes another path that works.
+        // Installed, that would fill the system journal, so it only logs fatal errors.
+        // The GPU process is forked from the unsandboxed zygote, which has already set up
+        // logging, so the zygote is what needs the switch.
+        fn on_before_child_process_launch(&self, command_line: Option<&mut CommandLine>) {
+            let Some(cmd) = command_line else { return };
+            let kind = CefString::from(&cmd.switch_value(Some(&CefString::from("type")))).to_string();
+            let unsandboxed = cmd.has_switch(Some(&CefString::from("no-zygote-sandbox"))) == 1;
+            if kind == "zygote" && unsandboxed && !self.verbose {
+                let name = CefString::from("log-severity");
+                cmd.remove_switch(Some(&name));
+                cmd.append_switch_with_value(Some(&name), Some(&CefString::from("fatal")));
+            }
+        }
+
         fn on_context_initialized(&self) {
             READY.store(true, std::sync::atomic::Ordering::SeqCst);
         }

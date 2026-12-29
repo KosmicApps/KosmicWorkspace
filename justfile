@@ -21,6 +21,10 @@ clipboard-check:
 shell-check:
     cargo run -p dock-web --release --example shell_check
 
+# Checks that camera video plays, with Chromium's fake camera. No window.
+camera-check:
+    cargo run -p dock-web --release --example camera_check
+
 # Run Dock from the source tree: `just run`, or `just run https://meet.google.com/…`
 run *args:
     cargo run -p dock --release -- {{args}}

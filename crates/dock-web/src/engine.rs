@@ -79,7 +79,7 @@ pub fn start(config: &Config) -> Result<Startup, String> {
     let cmd = args.as_cmd_line().ok_or("couldn't read the command line")?;
     let is_browser = cmd.has_switch(Some(&CefString::from("type"))) != 1;
 
-    let mut app = renderer::app(config.extra_switches.clone());
+    let mut app = renderer::app(config.extra_switches.clone(), config.verbose);
     let code = cef::execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
     if !is_browser {
         return Ok(Startup::Helper(code));
