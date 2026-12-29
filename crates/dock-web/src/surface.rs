@@ -5,12 +5,14 @@
 //! upload into a texture kept per view, then draws it as one textured quad. The
 //! texture always holds the last complete frame, so nothing flashes while a new
 //! frame is on its way, and there is no per-frame image allocation.
+//!
+//! The shader also cuts the widget's rounded corners, with smoothed edges.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cosmic::iced::Rectangle;
+use cosmic::iced::{Color, Rectangle};
 use cosmic::iced::wgpu;
 use cosmic::iced::widget::shader::{Pipeline as PipelineTrait, Primitive as PrimitiveTrait, Viewport};
 
@@ -106,8 +108,9 @@ impl Surface {
         Self { key: NEXT_KEY.fetch_add(1, Ordering::Relaxed), frame }
     }
 
-    pub(crate) fn primitive(&self) -> Primitive {
-        Primitive { key: self.key, frame: self.frame.clone() }
+    /// `radius` is in logical pixels. `fill` shows where the page hasn't painted yet.
+    pub(crate) fn primitive(&self, radius: f32, fill: Color) -> Primitive {
+        Primitive { key: self.key, frame: self.frame.clone(), radius, fill }
     }
 }
 
@@ -115,14 +118,17 @@ impl Surface {
 pub(crate) struct Primitive {
     key: u64,
     frame: SharedFrame,
+    radius: f32,
+    fill: Color,
 }
 
 struct Entry {
     texture: wgpu::Texture,
+    uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     size: (u32, u32),
     uploaded: u64,
-    /// Where to draw, in physical pixels of the target.
+    /// The widget's bounds, in physical pixels of the target.
     viewport: [f32; 4],
     used: bool,
 }
@@ -130,7 +136,7 @@ struct Entry {
 pub(crate) struct Pipeline {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    srgb: bool,
     texture_format: wgpu::TextureFormat,
     entries: HashMap<u64, Entry>,
 }
@@ -138,8 +144,19 @@ pub(crate) struct Pipeline {
 const SHADER: &str = r"
 struct Out {
     @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
+    // Physical pixels from the widget's top-left corner.
+    @location(0) at: vec2<f32>,
 };
+
+struct Uniforms {
+    fill: vec4<f32>,
+    size: vec2<f32>,
+    radius: f32,
+    unused: f32,
+};
+
+@group(0) @binding(0) var page: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> u: Uniforms;
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> Out {
@@ -147,18 +164,36 @@ fn vs_main(@builtin(vertex_index) i: u32) -> Out {
     let uv = vec2<f32>(f32(i & 1u), f32(i >> 1u));
     var out: Out;
     out.position = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
-    out.uv = uv;
+    out.at = uv * u.size;
     return out;
 }
 
-@group(0) @binding(0) var page: texture_2d<f32>;
-@group(0) @binding(1) var page_sampler: sampler;
-
 @fragment
 fn fs_main(in: Out) -> @location(0) vec4<f32> {
-    return textureSample(page, page_sampler, in.uv);
+    // Frame pixels map 1:1 to the screen's, which keeps text crisp. A frame that lags
+    // behind a resize is cropped or filled in, never stretched.
+    let pixel = vec2<i32>(floor(in.at));
+    var color = u.fill.rgb;
+    if (all(pixel < vec2<i32>(textureDimensions(page)))) {
+        color = textureLoad(page, pixel, 0).rgb;
+    }
+    // Distance to the edge of the rounded rectangle (negative inside).
+    let half_size = u.size * 0.5;
+    let q = abs(in.at - half_size) - half_size + u.radius;
+    let distance = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - u.radius;
+    let alpha = clamp(0.5 - distance, 0.0, 1.0);
+    return vec4<f32>(color * alpha, alpha);
 }
 ";
+
+fn uniform_bytes(fill: [f32; 3], size: (f32, f32), radius: f32) -> [u8; 32] {
+    let mut out = [0; 32];
+    let values = [fill[0], fill[1], fill[2], 1.0, size.0, size.1, radius, 0.0];
+    for (chunk, value) in out.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+        *chunk = value.to_ne_bytes();
+    }
+    out
+}
 
 impl PipelineTrait for Pipeline {
     fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
@@ -175,14 +210,18 @@ impl PipelineTrait for Pipeline {
                     ty: wgpu::BindingType::Texture {
                         multisampled: false,
                         view_dimension: wgpu::TextureViewDimension::D2,
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                     },
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
                     count: None,
                 },
             ],
@@ -210,8 +249,8 @@ impl PipelineTrait for Pipeline {
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    // Pages are opaque (white background until they paint).
-                    blend: Some(wgpu::BlendState::REPLACE),
+                    // Pages are opaque; only the corners' edges blend.
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
@@ -222,14 +261,7 @@ impl PipelineTrait for Pipeline {
             multiview_mask: None,
             cache: None,
         });
-        // Frames are drawn 1:1 with physical pixels, so nearest keeps text crisp.
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("dock-web page"),
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        Self { pipeline, layout, sampler, texture_format, entries: HashMap::new() }
+        Self { pipeline, layout, srgb: format.is_srgb(), texture_format, entries: HashMap::new() }
     }
 
     fn trim(&mut self) {
@@ -251,16 +283,23 @@ impl Pipeline {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dock-web page"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("dock-web page"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 1, resource: uniforms.as_entire_binding() },
             ],
         });
         Entry {
             texture,
+            uniforms,
             bind_group,
             size: (width, height),
             uploaded: 0,
@@ -313,6 +352,7 @@ impl PrimitiveTrait for Primitive {
             let entry = pipeline.create_entry(device, size.0, size.1);
             pipeline.entries.insert(self.key, entry);
         }
+        let srgb = pipeline.srgb;
         let Some(entry) = pipeline.entries.get_mut(&self.key) else { return };
         entry.used = true;
 
@@ -334,16 +374,28 @@ impl PrimitiveTrait for Primitive {
             UPLOADS.fetch_add(1, Ordering::Relaxed);
         }
 
-        // Draw at the frame's own pixel size from the widget's top-left corner, so
-        // pixels map 1:1 (a frame lagging a resize is cropped, not stretched). iced has
-        // already set the scissor to the visible part of the widget.
+        // Edges are rounded separately, so the size always reaches the far edge's pixel.
         let scale = viewport.scale_factor() as f32;
-        entry.viewport = [(bounds.x * scale).round(), (bounds.y * scale).round(), size.0 as f32, size.1 as f32];
+        let (x, y) = ((bounds.x * scale).round(), (bounds.y * scale).round());
+        let width = ((bounds.x + bounds.width) * scale).round() - x;
+        let height = ((bounds.y + bounds.height) * scale).round() - y;
+        entry.viewport = [x, y, width, height];
+        let fill = if srgb {
+            let [r, g, b, _] = self.fill.into_linear();
+            [r, g, b]
+        } else {
+            [self.fill.r, self.fill.g, self.fill.b]
+        };
+        let radius = (self.radius * scale).min(width / 2.0).min(height / 2.0).max(0.0);
+        queue.write_buffer(&entry.uniforms, 0, &uniform_bytes(fill, (width, height), radius));
     }
 
     fn draw(&self, pipeline: &Pipeline, pass: &mut wgpu::RenderPass<'_>) -> bool {
         let Some(entry) = pipeline.entries.get(&self.key) else { return true };
         let [vx, vy, vw, vh] = entry.viewport;
+        if vw < 1.0 || vh < 1.0 {
+            return true;
+        }
         pass.set_viewport(vx, vy, vw, vh, 0.0, 1.0);
         pass.set_pipeline(&pipeline.pipeline);
         pass.set_bind_group(0, &entry.bind_group, &[]);

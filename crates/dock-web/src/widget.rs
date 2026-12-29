@@ -23,6 +23,11 @@ pub struct WebViewWidget<'a, Message> {
     surface: Option<Surface>,
     cursor: mouse::Interaction,
     ime_caret: Option<Rectangle>,
+    radius: f32,
+    /// Whether the page has the keyboard; `None` lets clicks decide.
+    focused: Option<bool>,
+    /// Key events the app handles itself; the page never sees them.
+    reserved: fn(&keyboard::Event) -> bool,
     on_input: Box<dyn Fn(InputEvent) -> Message + 'a>,
 }
 
@@ -35,7 +40,7 @@ pub fn web_view<'a, Message>(
     ime_caret: Option<Rectangle>,
     on_input: impl Fn(InputEvent) -> Message + 'a,
 ) -> WebViewWidget<'a, Message> {
-    WebViewWidget { surface: surface.cloned(), cursor, ime_caret, on_input: Box::new(on_input) }
+    WebViewWidget { surface: surface.cloned(), cursor, ime_caret, radius: 0.0, focused: None, reserved: |_| false, on_input: Box::new(on_input) }
 }
 
 #[derive(Default)]
@@ -52,9 +57,41 @@ struct State {
 }
 
 impl<'a, Message> WebViewWidget<'a, Message> {
+    /// Rounds the page's corners by `radius` logical pixels. Clicks on the cut-off
+    /// corners don't reach the page.
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    /// Gives the page the keyboard, or takes it away. Clicks in and out of the page are
+    /// still reported as `InputEvent::Focus`, for the app to act on.
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = Some(focused);
+        self
+    }
+
+    /// Keeps the key events `reserved` accepts from the page.
+    pub fn reserve_keys(mut self, reserved: fn(&keyboard::Event) -> bool) -> Self {
+        self.reserved = reserved;
+        self
+    }
+
+    /// The cursor's position if it's over the page, leaving out the cut-off corners.
+    fn over(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Point> {
+        cursor.position_over(bounds).filter(|p| in_rounded(bounds, self.radius, *p))
+    }
+
     fn modifiers(&self, state: &State) -> u32 {
         input::modifier_flags(state.modifiers) | state.buttons
     }
+}
+
+fn in_rounded(bounds: Rectangle, radius: f32, p: Point) -> bool {
+    let radius = radius.min(bounds.width / 2.0).min(bounds.height / 2.0);
+    let dx = (bounds.x + radius - p.x).max(p.x - (bounds.x + bounds.width - radius)).max(0.0);
+    let dy = (bounds.y + radius - p.y).max(p.y - (bounds.y + bounds.height - radius)).max(0.0);
+    dx * dx + dy * dy <= radius * radius
 }
 
 fn local(bounds: Rectangle, p: Point) -> (i32, i32) {
@@ -93,14 +130,14 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for WebViewWi
         &self,
         _tree: &Tree,
         renderer: &mut cosmic::Renderer,
-        _theme: &cosmic::Theme,
+        theme: &cosmic::Theme,
         _style: &renderer::Style,
         layout: Layout<'_>,
         _cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
         if let Some(surface) = &self.surface {
-            renderer.draw_primitive(layout.bounds(), surface.primitive());
+            renderer.draw_primitive(layout.bounds(), surface.primitive(self.radius, theme.cosmic().bg_color().into()));
         }
     }
 
@@ -112,7 +149,7 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for WebViewWi
         _viewport: &Rectangle,
         _renderer: &cosmic::Renderer,
     ) -> mouse::Interaction {
-        if cursor.is_over(layout.bounds()) { self.cursor } else { mouse::Interaction::None }
+        if self.over(layout.bounds(), cursor).is_some() { self.cursor } else { mouse::Interaction::None }
     }
 
     fn update(
@@ -128,6 +165,9 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for WebViewWi
     ) {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        if let Some(focused) = self.focused {
+            state.focused = focused;
+        }
         let publish = |shell: &mut Shell<'_, Message>, e| shell.publish((self.on_input)(e));
 
         match event {
@@ -151,7 +191,7 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for WebViewWi
             }
 
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let over = cursor.position_over(bounds);
+                let over = self.over(bounds, cursor);
                 if let Some(p) = over.or_else(|| (state.buttons != 0).then(|| cursor.position()).flatten()) {
                     let (x, y) = local(bounds, p);
                     state.hovered = over.is_some();
@@ -169,7 +209,7 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for WebViewWi
                 publish(shell, InputEvent::MouseLeave { modifiers });
             }
             Event::Mouse(mouse::Event::ButtonPressed(b)) => {
-                let Some(p) = cursor.position_over(bounds) else {
+                let Some(p) = self.over(bounds, cursor) else {
                     if state.focused {
                         state.focused = false;
                         publish(shell, InputEvent::Focus(false));
@@ -200,7 +240,7 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for WebViewWi
             Event::Mouse(mouse::Event::ButtonReleased(b)) => {
                 let Some(b) = button(*b) else { return };
                 let held = state.buttons & b.flag() != 0;
-                if !held && cursor.position_over(bounds).is_none() {
+                if !held && self.over(bounds, cursor).is_none() {
                     return;
                 }
                 let modifiers = self.modifiers(state);
@@ -212,7 +252,7 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for WebViewWi
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                let Some(p) = cursor.position_over(bounds) else { return };
+                let Some(p) = self.over(bounds, cursor) else { return };
                 let (dx, dy) = match *delta {
                     mouse::ScrollDelta::Lines { x, y } => (x * LINE_PIXELS, y * LINE_PIXELS),
                     mouse::ScrollDelta::Pixels { x, y } => (x, y),
@@ -224,7 +264,7 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for WebViewWi
             }
 
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => state.modifiers = *m,
-            Event::Keyboard(key) if state.focused => {
+            Event::Keyboard(key) if state.focused && !(self.reserved)(key) => {
                 if let Some(k) = input::key_input(key, state.buttons) {
                     if clipboard::is_paste(&k) {
                         let data = ClipboardData::read(clipboard);
@@ -256,5 +296,22 @@ impl<'a, Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for WebViewWi
 impl<'a, Message: 'a> From<WebViewWidget<'a, Message>> for Element<'a, Message, cosmic::Theme, cosmic::Renderer> {
     fn from(w: WebViewWidget<'a, Message>) -> Self {
         Element::new(w)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corners_are_not_part_of_the_page() {
+        let bounds = Rectangle { x: 100.0, y: 50.0, width: 200.0, height: 100.0 };
+        let inside = |x, y| in_rounded(bounds, 12.0, Point::new(x, y));
+        assert!(!inside(101.0, 51.0));
+        assert!(!inside(299.0, 149.0));
+        assert!(inside(104.0, 54.0));
+        assert!(inside(100.0, 100.0));
+        assert!(inside(200.0, 50.0));
+        assert!(in_rounded(bounds, 0.0, Point::new(100.0, 50.0)));
     }
 }
