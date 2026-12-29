@@ -5,7 +5,7 @@ use cosmic::iced::widget::{opaque, stack};
 use cosmic::iced::{Alignment, Background, Border, Color, Length, mouse};
 use cosmic::widget::{self, button, container, icon, text, text_input, tooltip};
 use cosmic::{Element, theme};
-use dock_core::apps;
+use dock_core::apps::{self, App, Service};
 use dock_web::{DialogKind, PageDialog, ShareKind, WebView, widget::web_view};
 use url::Url;
 
@@ -41,19 +41,12 @@ fn bottom_band(maximized: bool) -> u16 {
 }
 
 fn app_button(i: usize, slot: &Slot, active: bool) -> Element<'_, Message> {
-    let [r, g, b] = apps::rgb(&slot.app.color).unwrap_or([0x60, 0x60, 0x60]);
     // Faded until it's loaded.
     let alpha = if slot.view.is_some() { 1.0 } else { 0.5 };
-    let color = Color::from_rgba8(r, g, b, alpha);
-    let letter = slot.app.name.chars().next().unwrap_or('?').to_uppercase().to_string();
-    let tile = container(text::heading(letter).class(theme::Text::Color(Color::WHITE)))
-        .center_x(TILE)
-        .center_y(TILE)
-        .class(theme::Container::custom(move |theme| container::Style {
-            background: Some(Background::Color(color)),
-            border: Border { radius: theme.cosmic().corner_radii.radius_s.into(), ..Default::default() },
-            ..Default::default()
-        }));
+    let tile = match apps::service(&slot.app.url) {
+        Some(service) => service_icon(service, alpha),
+        None => letter_tile(&slot.app, alpha),
+    };
     // The corner is where badges go. For now it says an app is waiting for an answer.
     let dot = (!active && slot.is_asking()).then(|| {
         container(filled(10.0, 10.0, 5.0, |t| t.cosmic().accent_color().into()))
@@ -77,6 +70,34 @@ fn app_button(i: usize, slot: &Slot, active: bool) -> Element<'_, Message> {
         .push(marker)
         .push(container(tooltip(button, text::body(tip), tooltip::Position::Right)).center_x(Length::Fill))
         .push(widget::space::horizontal().width(4.0))
+        .into()
+}
+
+/// The service's own logo, in its own colours. Sources are in `icons/README.md`.
+fn service_icon<'a>(service: Service, alpha: f32) -> Element<'a, Message> {
+    let svg: &'static [u8] = match service {
+        Service::Slack => include_bytes!("../icons/slack.svg"),
+        Service::Gmail => include_bytes!("../icons/gmail.svg"),
+        Service::Calendar => include_bytes!("../icons/calendar.svg"),
+        Service::WhatsApp => include_bytes!("../icons/whatsapp.svg"),
+        Service::Meet => include_bytes!("../icons/meet.svg"),
+    };
+    widget::svg(widget::svg::Handle::from_memory(svg)).width(TILE).height(TILE).opacity(alpha).into()
+}
+
+/// Stands in for apps without a built-in icon.
+fn letter_tile<'a>(app: &App, alpha: f32) -> Element<'a, Message> {
+    let [r, g, b] = apps::rgb(&app.color).unwrap_or([0x60, 0x60, 0x60]);
+    let color = Color::from_rgba8(r, g, b, alpha);
+    let letter = app.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+    container(text::heading(letter).class(theme::Text::Color(Color::WHITE)))
+        .center_x(TILE)
+        .center_y(TILE)
+        .class(theme::Container::custom(move |theme| container::Style {
+            background: Some(Background::Color(color)),
+            border: Border { radius: theme.cosmic().corner_radii.radius_s.into(), ..Default::default() },
+            ..Default::default()
+        }))
         .into()
 }
 

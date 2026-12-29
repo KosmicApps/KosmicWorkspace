@@ -101,6 +101,31 @@ pub fn next_eligible(current: usize, forward: bool, eligible: &[bool]) -> Option
     (1..n).map(|step| (current + if forward { step } else { n - step }) % n).find(|i| eligible[*i])
 }
 
+/// A service whose official icon is built in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    Slack,
+    Gmail,
+    Calendar,
+    WhatsApp,
+    Meet,
+}
+
+/// The well-known service at a web address, whatever the app is called in the list.
+pub fn service(url: &str) -> Option<Service> {
+    let url = Url::parse(url).ok()?;
+    [
+        ("slack.com", Service::Slack),
+        ("*.slack.com", Service::Slack),
+        ("mail.google.com", Service::Gmail),
+        ("calendar.google.com", Service::Calendar),
+        ("web.whatsapp.com", Service::WhatsApp),
+        ("meet.google.com", Service::Meet),
+    ]
+    .into_iter()
+    .find_map(|(host, service)| links::matches(&url, host).then_some(service))
+}
+
 /// Parses `#rrggbb`.
 pub fn rgb(color: &str) -> Option<[u8; 3]> {
     let hex = color.strip_prefix('#').filter(|h| h.len() == 6 && h.is_ascii())?;
@@ -144,6 +169,19 @@ mod tests {
         assert!(!may_use_media(&apps, "https://meet.google.com.evil.example/"));
         assert!(!may_use_media(&apps, "http://meet.google.com/"));
         assert!(!may_use_media(&apps, ""));
+    }
+
+    #[test]
+    fn services_are_known_by_address() {
+        let found: Vec<_> = defaults().iter().map(|a| service(&a.url)).collect();
+        let all = [Service::Slack, Service::Gmail, Service::Calendar, Service::WhatsApp, Service::Meet];
+        assert_eq!(found, all.map(Some));
+        assert_eq!(service("https://acme.slack.com/"), Some(Service::Slack));
+        assert_eq!(service("https://mail.google.com/mail/u/1/"), Some(Service::Gmail));
+        assert_eq!(service("https://drive.google.com/"), None);
+        assert_eq!(service("https://notslack.com/"), None);
+        assert_eq!(service("https://meet.google.com.evil.example/"), None);
+        assert_eq!(service(""), None);
     }
 
     #[test]
