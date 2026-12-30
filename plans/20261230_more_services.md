@@ -55,3 +55,4 @@ A total count on the dock or panel icon (a good next step), streaming sites, AI 
 ### After the first try
 - **Light and dark.** Websites set to follow the system were always light, because off-screen browsers don't read the desktop's setting. They're now told at start and whenever it changes. An app opened for the first time after a change has a blank page before its first one in its history.
 - **Right-click an icon** for "Go to home page", also Alt+Home. It's off during a call, as it would hang up.
+- 2026-12-30: Released 0.2.0, published it at `packages.kosmicapps.com` and updated kosmicapps.com.
