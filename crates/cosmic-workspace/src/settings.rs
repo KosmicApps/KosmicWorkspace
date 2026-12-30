@@ -7,6 +7,7 @@ use cosmic::{Element, Task};
 use dock_core::apps::{App, Service};
 use dock_core::profiles::{self, Profile};
 
+use crate::slack_links;
 use crate::shell::{Dock, Message, open_in_browser};
 use crate::store::{self, Store};
 use crate::view::{notice, page_radius, rounded, service_icon, tile};
@@ -25,6 +26,8 @@ pub struct Page {
     site: String,
     /// The app whose options are unfolded.
     unfolded: Option<String>,
+    /// Who opens `slack://` links, once known.
+    pub slack_links: Option<Option<String>>,
     /// Asking whether to delete the profile.
     pub deleting: bool,
 }
@@ -37,6 +40,7 @@ impl Page {
             name_id: widget::Id::unique(),
             site: String::new(),
             unfolded: None,
+            slack_links: None,
             deleting: false,
         }
     }
@@ -53,6 +57,8 @@ pub enum Flag {
 pub enum Change {
     Autostart(bool),
     Notifications(bool),
+    /// Open Slack links from other programs here.
+    SlackLinks(bool),
     /// Work on the profile at this position.
     Pick(usize),
     NewProfile,
@@ -89,9 +95,19 @@ pub fn update(dock: &mut Dock, change: Change) -> Task<cosmic::Action<Message>> 
             dock.store.set_notifications(on);
             return Task::none();
         }
+        Change::SlackLinks(on) => {
+            let Some(now) = page.slack_links.take() else { return Task::none() };
+            if on && now.as_ref() != Some(&slack_links::ours()) {
+                dock.store.state.slack_before = now.unwrap_or_default();
+                dock.store.save();
+            }
+            let to = if on { slack_links::ours() } else { dock.store.state.slack_before.clone() };
+            return Task::perform(slack_links::give_to(to), |now| Message::SlackLinks(now).into());
+        }
         Change::Pick(i) => {
             if let Some(profile) = list.get(i) {
-                *page = Page::new(profile);
+                let slack_links = page.slack_links.take();
+                *page = Page { slack_links, ..Page::new(profile) };
             }
             return Task::none();
         }
@@ -109,7 +125,7 @@ pub fn update(dock: &mut Dock, change: Change) -> Task<cosmic::Action<Message>> 
         }
         Change::NewProfile => {
             let i = profiles::add(list, &dock.store.state.deleted);
-            *page = Page::new(&list[i]);
+            *page = Page { slack_links: page.slack_links.take(), ..Page::new(&list[i]) };
             let id = page.name_id.clone();
             dock.profiles_changed();
             return text_input::focus(id.clone()).chain(text_input::select_all(id));
@@ -126,7 +142,7 @@ pub fn update(dock: &mut Dock, change: Change) -> Task<cosmic::Action<Message>> 
                 return Task::none();
             }
             dock.store.state.deleted.extend(profiles::delete(list, at));
-            *page = Page::new(&list[0]);
+            *page = Page { slack_links: page.slack_links.take(), ..Page::new(&list[0]) };
             dock.sync_profiles();
         }
         Change::Set { app, flag, on } => {
@@ -178,7 +194,7 @@ pub fn view<'a>(dock: &'a Dock, page: &'a Page) -> Element<'a, Message> {
         .max_width(WIDTH)
         .push(text::title2("Settings"))
         .push(store.problem.as_ref().map(|p| text::body(format!("{p}. Fix it and restart to change settings here."))))
-        .push(general(store))
+        .push(general(store, page))
         .push(profile_section(dock, page, profile))
         .push(services(dock, page, profile))
         .push(more_services(page, profile, store.editable()))
@@ -200,13 +216,28 @@ pub fn view<'a>(dock: &'a Dock, page: &'a Page) -> Element<'a, Message> {
     stack![content].push(dock.notice.as_ref().map(|n| notice(n))).push(question).width(Length::Fill).height(Length::Fill).into()
 }
 
-fn general(store: &Store) -> Element<'_, Message> {
+fn general<'a>(store: &'a Store, page: &'a Page) -> Element<'a, Message> {
     let installed = store::is_installed();
+    let ours = slack_links::ours();
+    let slack_on = page.slack_links.as_ref().is_some_and(|now| now.as_ref() == Some(&ours));
+    let before = &store.state.slack_before;
+    let (slack_about, slack_free) = match (installed, slack_on) {
+        (false, _) => ("Works once the app is installed (just install).", false),
+        (true, true) if before.is_empty() => ("There's no other app to give them back to.", false),
+        (true, true) => ("Turning this off gives them back to the app that had them before.", true),
+        (true, false) => ("Takes them over from the app that opens them now.", true),
+    };
+    let slack_free = slack_free && page.slack_links.is_some() && store.editable();
     let start = settings::item::builder("Start when I log in");
     let start = if installed { start } else { start.description("Works once the app is installed (just install).") };
     settings::section()
         .title("General")
         .add(start.toggler_maybe(store.autostart, (installed && store.editable()).then_some(|on| send(Change::Autostart(on)))))
+        .add(
+            settings::item::builder("Open Slack links from other programs")
+                .description(slack_about)
+                .toggler_maybe(slack_on, slack_free.then_some(|on| send(Change::SlackLinks(on)))),
+        )
         .add(
             settings::item::builder("Desktop notifications")
                 .description("From any app. Each one can also be turned off below.")

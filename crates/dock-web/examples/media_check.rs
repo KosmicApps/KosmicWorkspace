@@ -115,6 +115,7 @@ fn run(root: &Path) -> u32 {
         scale: 1.0,
         hidden: false,
         allow_media: Rc::new(|_| true),
+        claim: Rc::new(|_| false),
     })
     .expect("a browser");
     let mut c = Check { view, used: MediaUse::default(), said: None, camera_seen: false, failures: 0 };

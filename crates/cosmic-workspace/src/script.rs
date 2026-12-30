@@ -10,6 +10,8 @@ use cosmic::iced::window;
 use cosmic::{Application, Task};
 use dock_core::apps::Service;
 use dock_core::shortcuts::{self, Mods};
+use dock_web::InputEvent;
+use dock_web::input::MouseButton;
 
 use crate::settings::{Change, Flag};
 use crate::shell::{Dock, Message};
@@ -31,6 +33,10 @@ pub enum Message2 {
     Type(String),
     ToggleSettings,
     Profile(usize),
+    /// A click at this place in the page.
+    Click(i32, i32),
+    /// A link from another program.
+    Link(String),
     Settings(Change),
 }
 
@@ -66,6 +72,11 @@ fn parse(s: &str) -> Option<(u64, Step)> {
         "enter" => Step::Send(Message2::Enter),
         "settings" => Step::Send(Message2::ToggleSettings),
         "profile" => Step::Send(Message2::Profile(rest.parse().ok()?)),
+        "click" => {
+            let (x, y) = rest.split_once(' ')?;
+            Step::Send(Message2::Click(x.parse().ok()?, y.parse().ok()?))
+        }
+        "link" => Step::Send(Message2::Link(rest)),
         "change" => Step::Send(Message2::Settings(change(&rest)?)),
         "type" => Step::Send(Message2::Type(rest)),
         _ => {
@@ -90,6 +101,7 @@ fn change(s: &str) -> Option<Change> {
         "ask" => Change::AskDelete(true),
         "delete" => Change::Delete,
         "unfold" => Change::Unfold(rest.into()),
+        "slack-links" => Change::SlackLinks(rest == "on"),
         "remove" => Change::Remove(rest.into()),
         "site" => Change::Site(rest.into()),
         "add" => Change::Add(Service::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(rest))?),
@@ -114,6 +126,11 @@ pub fn run(dock: &mut Dock, step: Step) -> Task<cosmic::Action<Message>> {
         Step::Send(Message2::Enter) => dock.update(Message::Enter),
         Step::Send(Message2::ToggleSettings) => dock.update(Message::ToggleSettings),
         Step::Send(Message2::Profile(i)) => dock.update(Message::Profile(i)),
+        Step::Send(Message2::Click(x, y)) => Task::batch([true, false].map(|pressed| {
+            let button = MouseButton::Left;
+            dock.update(Message::Input(InputEvent::MouseButton { button, pressed, x, y, click_count: 1, modifiers: 0 }))
+        })),
+        Step::Send(Message2::Link(url)) => dock.open_link(&url),
         Step::Send(Message2::Settings(change)) => dock.update(Message::Settings(change)),
         Step::Send(Message2::Type(text)) => {
             let message = if dock.find.is_some() { Message::Find(text) } else { Message::Answer(text) };

@@ -22,6 +22,9 @@ pub enum WebEvent {
     /// The page asked to open a new window (`window.open`, `target=_blank`). It was
     /// not opened; the app decides where the URL goes.
     OpenRequested { url: String, user_gesture: bool },
+    /// The page was going to another address, which [`Options::claim`] took. It stays
+    /// where it is; the app decides what happens.
+    Claimed(Navigation),
     /// The page showed a notification. Pass `id` to [`WebView::notification_clicked`]
     /// when the user clicks it.
     Notification { id: String, title: String, body: String, icon: String, tag: String },
@@ -36,6 +39,16 @@ pub enum WebEvent {
     /// The user copied something in the page. Put it on the system clipboard, e.g.
     /// with `cosmic::iced::clipboard::write_data`.
     Copied(ClipboardData),
+}
+
+/// A page being replaced by another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Navigation {
+    /// The page's address now, and the one it's going to.
+    pub from: String,
+    pub to: String,
+    /// Whether the user's click or key press caused it.
+    pub clicked: bool,
 }
 
 /// What a page is using now. Muting usually keeps the microphone in use.
@@ -115,7 +128,12 @@ pub struct Options<'a> {
     pub hidden: bool,
     /// Whether a page (given its origin) may use the camera, microphone and screen.
     pub allow_media: Rc<dyn Fn(&str) -> bool>,
+    /// Whether the app handles a navigation itself; see [`WebEvent::Claimed`]. Asked about
+    /// links to pages, not redirects or forms, and about any address that isn't a web page.
+    pub claim: Claim,
 }
+
+pub type Claim = Rc<dyn Fn(&Navigation) -> bool>;
 
 /// What the user chose to share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +163,7 @@ pub(crate) struct Shared {
     pub hidden: bool,
     pub focused: bool,
     pub allow_media: Rc<dyn Fn(&str) -> bool>,
+    pub claim: Claim,
     pub media: MediaSources,
     pub dialog: Option<(PageDialog, JsdialogCallback)>,
     pub find: Option<FindResult>,
@@ -199,12 +218,20 @@ impl WebView {
     /// The clipboard bridge's hidden browser, in its own in-memory profile.
     pub(crate) fn clipboard_helper(url: &str, mail: MailRef) -> Option<Self> {
         let options =
-            Options { url, profile: None, size: (16, 16), scale: 1.0, hidden: false, allow_media: Rc::new(|_| false) };
+            Options {
+                url,
+                profile: None,
+                size: (16, 16),
+                scale: 1.0,
+                hidden: false,
+                allow_media: Rc::new(|_| false),
+                claim: Rc::new(|_| false),
+            };
         Self::create(options, Some(mail))
     }
 
     fn create(options: Options, helper: Option<MailRef>) -> Option<Self> {
-        let Options { url, profile, size: (width, height), scale, hidden, allow_media } = options;
+        let Options { url, profile, size: (width, height), scale, hidden, allow_media, claim } = options;
         let shared = Rc::new(RefCell::new(Shared {
             width: width.max(1),
             height: height.max(1),
@@ -219,6 +246,7 @@ impl WebView {
             hidden,
             focused: false,
             allow_media,
+            claim,
             media: MediaSources::default(),
             dialog: None,
             find: None,

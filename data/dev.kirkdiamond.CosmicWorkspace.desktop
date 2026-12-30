@@ -1,12 +1,14 @@
+# Exec isn't quoted because xdg-mime skips quoted commands, and there's no
+# MimeType=x-scheme-handler/slack because declaring it can be enough to take those links.
+# The settings page registers it when asked.
 [Desktop Entry]
 Type=Application
 Name=CosmicWorkspace
-Comment=Slack, Gmail, Calendar, WhatsApp and Meet in one window
-Exec="@HOME@/.local/bin/cosmic-workspace" %u
+Comment=Slack, Gmail, Calendar, WhatsApp, Meet and Jira in one window
+Exec=@HOME@/.local/bin/cosmic-workspace %u
 Icon=dev.kirkdiamond.CosmicWorkspace
 Terminal=false
 Categories=Network;Chat;Email;
-Keywords=slack;gmail;whatsapp;calendar;meet;
+Keywords=slack;gmail;whatsapp;calendar;meet;jira;
 StartupNotify=true
 SingleMainWindow=true
-MimeType=x-scheme-handler/slack;

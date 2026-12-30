@@ -1,5 +1,4 @@
-//! Where links go. Phase 1 covers links given to Dock from outside and pages'
-//! pop-ups; full routing between apps is Phase 2.
+//! Where links go: to the app they belong to, or to the browser.
 
 use url::Url;
 
@@ -85,25 +84,65 @@ pub fn external(raw: &str, apps: &[App]) -> Option<(usize, String)> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Popup {
+pub enum Route {
     /// Load it in the app that asked.
     InPlace(String),
+    /// Open it in the app with this id.
+    App { id: String, url: String },
     /// Open it in the default browser (or mail app).
     Browser(String),
     Ignore,
 }
 
-/// What to do when a page opens a new window. `clicked` is whether the user's own
-/// click or key press caused it.
-pub fn popup(raw: &str, app: &App, clicked: bool) -> Popup {
-    let target = unwrap(raw);
-    let Ok(url) = Url::parse(&target) else { return Popup::Ignore };
+/// The one of `others` that `url` belongs to.
+fn owner<'a>(url: &Url, app: &App, others: impl IntoIterator<Item = &'a App>) -> Option<&'a App> {
+    let mut others = others.into_iter().filter(|o| o.id != app.id);
+    others.find(|o| url.scheme() == "https" && matches_any(url, &o.hosts))
+}
+
+/// What to do when a page of `app` opens a new window. `clicked` is whether the user's own
+/// click or key press caused it. `others` are the apps it may hand links to.
+pub fn popup<'a>(raw: &str, app: &App, others: impl IntoIterator<Item = &'a App>, clicked: bool) -> Route {
+    let target = slack_web_url(raw).unwrap_or_else(|| unwrap(raw));
+    let Ok(url) = Url::parse(&target) else { return Route::Ignore };
     match url.scheme() {
-        "http" | "https" if matches_any(&url, &app.hosts) || matches_any(&url, SIGN_IN_HOSTS) => Popup::InPlace(target),
-        // Pages can't open the browser by themselves.
-        "http" | "https" | "mailto" if clicked => Popup::Browser(target),
-        _ => Popup::Ignore,
+        "http" | "https" if matches_any(&url, &app.hosts) || matches_any(&url, SIGN_IN_HOSTS) => Route::InPlace(target),
+        // Pages can't open other apps or the browser by themselves.
+        "http" | "https" | "mailto" if clicked => match owner(&url, app, others) {
+            Some(other) => Route::App { id: other.id.clone(), url: target },
+            None => Route::Browser(target),
+        },
+        _ => Route::Ignore,
     }
+}
+
+/// What to do when a page of `app` at `from` is about to be replaced by `raw`. `None` lets
+/// it happen. Sign-ins hop between many hosts, so only clicks on the app's own pages can
+/// lead to another app, and other addresses load in place.
+pub fn navigation<'a>(
+    from: &str,
+    raw: &str,
+    app: &App,
+    others: impl IntoIterator<Item = &'a App>,
+    clicked: bool,
+) -> Option<Route> {
+    let own = |url: &str| Url::parse(url).is_ok_and(|u| matches_any(&u, &app.hosts));
+    // Slack's "Launching…" page calls the desktop app without a click.
+    if let Some(target) = slack_web_url(raw).filter(|t| own(from) && own(t)) {
+        return Some(Route::InPlace(target));
+    }
+    if raw.starts_with("slack:") && !clicked {
+        return Some(Route::Ignore);
+    }
+    if !clicked || !own(from) {
+        return None;
+    }
+    let target = slack_web_url(raw).unwrap_or_else(|| unwrap(raw));
+    let url = Url::parse(&target).ok()?;
+    if matches_any(&url, &app.hosts) || matches_any(&url, SIGN_IN_HOSTS) {
+        return None;
+    }
+    owner(&url, app, others).map(|o| Route::App { id: o.id.clone(), url: target })
 }
 
 #[cfg(test)]
@@ -164,19 +203,67 @@ mod tests {
 
     #[test]
     fn popups() {
-        let gmail = &defaults()[1];
+        let apps = defaults();
+        let gmail = &apps[1];
         let own = "https://mail.google.com/mail/?view=cm";
-        assert_eq!(popup(own, gmail, false), Popup::InPlace(own.into()));
+        assert_eq!(popup(own, gmail, &apps, false), Route::InPlace(own.into()));
         let sign_in = "https://accounts.google.com/x";
-        assert_eq!(popup(sign_in, gmail, false), Popup::InPlace(sign_in.into()));
+        assert_eq!(popup(sign_in, gmail, &apps, false), Route::InPlace(sign_in.into()));
         assert_eq!(
-            popup("https://www.google.com/url?q=https://example.com/", gmail, true),
-            Popup::Browser("https://example.com/".into())
+            popup("https://www.google.com/url?q=https://example.com/", gmail, &apps, true),
+            Route::Browser("https://example.com/".into())
         );
-        assert_eq!(popup("mailto:a@example.com", gmail, true), Popup::Browser("mailto:a@example.com".into()));
-        assert_eq!(popup("https://example.com/", gmail, false), Popup::Ignore);
-        assert_eq!(popup("file:///etc/passwd", gmail, true), Popup::Ignore);
-        assert_eq!(popup("about:blank", gmail, true), Popup::Ignore);
-        assert_eq!(popup("", gmail, true), Popup::Ignore);
+        assert_eq!(popup("mailto:a@example.com", gmail, &apps, true), Route::Browser("mailto:a@example.com".into()));
+        assert_eq!(popup("https://example.com/", gmail, &apps, false), Route::Ignore);
+        assert_eq!(popup("file:///etc/passwd", gmail, &apps, true), Route::Ignore);
+        assert_eq!(popup("about:blank", gmail, &apps, true), Route::Ignore);
+        assert_eq!(popup("", gmail, &apps, true), Route::Ignore);
+    }
+
+    fn to(id: &str, url: &str) -> Route {
+        Route::App { id: id.into(), url: url.into() }
+    }
+
+    #[test]
+    fn clicked_links_go_to_their_app() {
+        let mut apps = defaults();
+        apps.push(crate::apps::Service::Jira.app("acme").unwrap());
+        let slack = &apps[0];
+        let ticket = "https://acme.atlassian.net/browse/AB-1";
+        assert_eq!(popup(ticket, slack, &apps, true), to("jira", ticket));
+        let wrapped = "https://slack-redir.net/link?url=https%3A%2F%2Facme.atlassian.net%2Fbrowse%2FAB-1";
+        assert_eq!(popup(wrapped, slack, &apps, true), to("jira", ticket));
+        assert_eq!(popup(ticket, slack, &apps, false), Route::Ignore);
+        let elsewhere = "https://other.atlassian.net/browse/AB-1";
+        assert_eq!(popup(elsewhere, slack, &apps, true), Route::Browser(elsewhere.into()));
+        // Only what it's offered: apps of other profiles aren't.
+        assert_eq!(popup(ticket, slack, &apps[..2], true), Route::Browser(ticket.into()));
+        let message = "https://acme.slack.com/archives/C1/p1700000000123456";
+        assert_eq!(popup(message, &apps[5], &apps, true), to("slack", message));
+        assert_eq!(popup("slack://open?team=T1", &apps[5], &apps, true), to("slack", "https://app.slack.com/client/T1"));
+    }
+
+    #[test]
+    fn same_tab_links() {
+        let mut apps = defaults();
+        apps.push(crate::apps::Service::Jira.app("acme").unwrap());
+        let (slack, jira) = (&apps[0], &apps[5]);
+        let page = "https://acme.atlassian.net/browse/AB-1";
+        let message = "https://acme.slack.com/archives/C1/p1700000000123456";
+        assert_eq!(navigation(page, message, jira, &apps, true), Some(to("slack", message)));
+        assert_eq!(navigation(page, message, jira, &apps, false), None);
+        assert_eq!(navigation(page, "https://acme.atlassian.net/jira", jira, &apps, true), None);
+        assert_eq!(navigation(page, "https://sso.example.com/", jira, &apps, true), None);
+        assert_eq!(navigation(page, "https://id.atlassian.com/login", jira, &apps, true), None);
+        // Signing in with Google mustn't end up in Gmail.
+        assert_eq!(navigation("https://accounts.google.com/x", "https://mail.google.com/", jira, &apps, true), None);
+
+        // Slack's "Launching…" page.
+        let web = "https://app.slack.com/client/T1/C1";
+        let call = "slack://channel?team=T1&id=C1";
+        assert_eq!(navigation(message, call, slack, &apps, false), Some(Route::InPlace(web.into())));
+        assert_eq!(navigation(page, call, jira, &apps, true), Some(to("slack", web)));
+        assert_eq!(navigation(page, call, jira, &apps, false), Some(Route::Ignore));
+        assert_eq!(navigation(message, "slack://open", slack, &apps, false), Some(Route::Ignore));
     }
 }

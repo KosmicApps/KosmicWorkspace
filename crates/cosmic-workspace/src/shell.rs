@@ -13,13 +13,14 @@ use cosmic::iced::{self, Subscription, event, window};
 use cosmic::widget::{self, text_input};
 use cosmic::{Application, ApplicationExt, Element};
 use dock_core::apps::{self, App};
-use dock_core::links::{self, Popup};
+use dock_core::links::{self, Route};
 use dock_core::shortcuts::{self, Action, Mods};
-use dock_web::{DialogKind, InputEvent, MediaUse, Options, ShareKind, WebEvent, WebView, engine};
+use dock_web::{DialogKind, InputEvent, MediaUse, Navigation, Options, ShareKind, WebEvent, WebView, engine};
 use url::Url;
 
 use crate::instance;
 use crate::settings::{self, Page};
+use crate::slack_links;
 use crate::store::{self, Store};
 
 /// How long a passing notice stays up.
@@ -50,6 +51,8 @@ pub enum Message {
     Profile(usize),
     ToggleSettings,
     Settings(settings::Change),
+    /// The desktop entry that opens `slack://` links.
+    SlackLinks(Option<String>),
     Shortcut(Action),
     Escape,
     /// Enter, when no text field took it.
@@ -225,10 +228,11 @@ impl Dock {
         let waiting = |i: &usize| self.slots[*i].wanted && self.slots[*i].view.is_none();
         let Some(i) = self.active.into_iter().chain(0..self.slots.len()).find(waiting) else { return };
         let scale = self.scale();
-        let allowed = self.allowed.clone();
+        let (allowed, claims) = (self.allowed.clone(), self.allowed.clone());
         let slot = &mut self.slots[i];
         let folder = store::session_folder(&self.root, &slot.app.session);
         let profile = slot.profile.clone();
+        let id = slot.app.id.clone();
         let link = slot.link.take();
         slot.view = WebView::new(Options {
             url: link.as_deref().unwrap_or(&slot.app.url),
@@ -240,6 +244,7 @@ impl Dock {
                 let allowed = allowed.borrow();
                 apps::may_use_media(allowed.iter().filter(|(p, _)| *p == profile).map(|(_, a)| a), origin)
             }),
+            claim: Rc::new(move |n| navigation(&claims.borrow(), &id, n).is_some()),
         });
         if slot.view.is_none() {
             // Not again on every pump.
@@ -279,15 +284,16 @@ impl Dock {
             WebEvent::AddressChanged(_) => {}
             // Chromium keeps zoom per site, so moving to another site resets it.
             WebEvent::LoadingChanged(_) => self.apply_zoom(i),
-            WebEvent::OpenRequested { url, user_gesture } => match links::popup(&url, &slot.app, user_gesture) {
-                Popup::InPlace(url) => {
-                    if let Some(v) = &slot.view {
-                        v.load_url(&url);
-                    }
-                }
-                Popup::Browser(url) => return Task::perform(open_in_browser(url), |()| Message::Nothing.into()),
-                Popup::Ignore => tracing::info!("[popup] {name}: ignored a pop-up"),
-            },
+            WebEvent::OpenRequested { url, user_gesture } => {
+                let allowed = self.allowed.borrow();
+                let route = links::popup(&url, &slot.app, profile_apps(&allowed, &slot.profile), user_gesture);
+                drop(allowed);
+                return self.follow(i, route);
+            }
+            WebEvent::Claimed(n) => {
+                let route = navigation(&self.allowed.borrow(), &slot.app.id, &n);
+                return self.follow(i, route.unwrap_or(Route::Ignore));
+            }
             WebEvent::Notification { .. } if !self.store.notifications || !slot.app.notifications => {}
             WebEvent::Notification { id, title, body, .. } => {
                 let app = slot.app.id.clone();
@@ -312,6 +318,39 @@ impl Dock {
             WebEvent::Console(line) => tracing::debug!("[console] {name}: {line}"),
         }
         Task::none()
+    }
+
+    /// Does what was decided about a link in the app at `i`.
+    fn follow(&mut self, i: usize, route: Route) -> Task {
+        let browser = |url| Task::perform(open_in_browser(url), |()| Message::Nothing.into());
+        match route {
+            Route::InPlace(url) => {
+                if let Some(v) = &self.slots[i].view {
+                    v.load_url(&url);
+                }
+            }
+            Route::App { id, url } => {
+                let Some(to) = self.slots.iter().position(|s| s.app.id == id) else { return browser(url) };
+                if self.slots[to].media.any() {
+                    let notice = format!("{} is in a call, so the link opened in your browser.", self.slots[to].app.name);
+                    return Task::batch([self.show_notice(notice), browser(url)]);
+                }
+                return self.load_in(to, url);
+            }
+            Route::Browser(url) => return browser(url),
+            Route::Ignore => tracing::info!("[link] {}: ignored a link the user didn't click", self.slots[i].app.name),
+        }
+        Task::none()
+    }
+
+    /// Opens `url` in the app at `i` and brings it to the front.
+    fn load_in(&mut self, i: usize, url: String) -> Task {
+        let slot = &mut self.slots[i];
+        match &slot.view {
+            Some(v) if v.is_created() => v.load_url(&url),
+            _ => slot.link = Some(url),
+        }
+        self.activate(i)
     }
 
     /// A question from the active page appeared or went away.
@@ -410,7 +449,8 @@ impl Dock {
         self.settings = self.store.profile(&self.store.state.profile).map(Page::new);
         self.sync_focus();
         let asking = self.is_asking();
-        Task::batch([self.asking_changed(asking), self.retitle()])
+        let slack = Task::perform(slack_links::current(), |now| Message::SlackLinks(now).into());
+        Task::batch([self.asking_changed(asking), self.retitle(), slack])
     }
 
     /// Brings `slots` in line with the profiles in the store. Apps that are gone close.
@@ -561,7 +601,7 @@ impl Dock {
     }
 
     /// Opens a link from outside in the app it belongs to.
-    fn open_link(&mut self, raw: &str) -> Task {
+    pub fn open_link(&mut self, raw: &str) -> Task {
         // The profile in front comes first.
         let mut order: Vec<usize> = (0..self.slots.len()).collect();
         order.sort_by_key(|i| self.slots[*i].profile != self.store.state.profile);
@@ -570,18 +610,11 @@ impl Dock {
             return self.show_notice("None of your apps can open that link.".into());
         };
         let i = order[i];
-        let slot = &mut self.slots[i];
-        let mut told = Task::none();
-        if slot.media.any() {
-            let notice = format!("{} is in a call, so the link wasn't opened.", slot.app.name);
-            told = self.show_notice(notice);
-        } else {
-            match &slot.view {
-                Some(v) if v.is_created() => v.load_url(&url),
-                _ => slot.link = Some(url),
-            }
+        if self.slots[i].media.any() {
+            let notice = format!("{} is in a call, so the link wasn't opened.", self.slots[i].app.name);
+            return Task::batch([self.show_notice(notice), self.activate(i)]);
         }
-        Task::batch([told, self.activate(i)])
+        self.load_in(i, url)
     }
 
     fn show_notice(&mut self, notice: String) -> Task {
@@ -754,6 +787,11 @@ impl Application for Dock {
             }
             Message::ToggleSettings => return self.toggle_settings(),
             Message::Settings(change) => return settings::update(self, change),
+            Message::SlackLinks(now) => {
+                if let Some(page) = &mut self.settings {
+                    page.slack_links = Some(now);
+                }
+            }
             Message::Shortcut(action) => return self.shortcut(action),
             Message::Escape => {
                 if let Some(page) = &mut self.settings {
@@ -844,6 +882,17 @@ impl Application for Dock {
     }
 }
 
+/// The apps of one profile, which may hand each other links.
+fn profile_apps<'a>(all: &'a [(String, App)], profile: &'a str) -> impl Iterator<Item = &'a App> {
+    all.iter().filter(move |(p, _)| p == profile).map(|(_, a)| a)
+}
+
+/// What to do when a page of the app `id` is going somewhere else, if anything.
+fn navigation(all: &[(String, App)], id: &str, n: &Navigation) -> Option<Route> {
+    let (profile, app) = all.iter().find(|(_, a)| a.id == id)?;
+    links::navigation(&n.from, &n.to, app, profile_apps(all, profile), n.clicked)
+}
+
 fn listen(event: iced::Event, status: event::Status, _: window::Id) -> Option<Message> {
     match event {
         iced::Event::Window(window::Event::Rescaled(f)) => Some(Message::OsScale(f)),
@@ -881,7 +930,7 @@ pub fn is_shortcut(event: &keyboard::Event) -> bool {
 }
 
 /// Other programs must not pick up CEF's own copies of system libraries.
-fn command(program: &str) -> tokio::process::Command {
+pub fn command(program: &str) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
     command.env_remove("LD_LIBRARY_PATH").env_remove("CEF_PATH").env_remove("COSMIC_WORKSPACE_LAUNCHER");
     command

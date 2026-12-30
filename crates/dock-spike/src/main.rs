@@ -207,6 +207,7 @@ impl Spike {
                     cosmic::Action::App(clicked.map_or(Message::Nothing, Message::NotificationClicked))
                 });
             }
+            WebEvent::Claimed(_) => {}
             WebEvent::PermissionGranted { origin, what } => self.log(format!("[permission] {origin}: {what}")),
             WebEvent::MediaAccess(used) => self.log(format!("[media] {used:?}")),
             WebEvent::ShareRequested { id } => {
@@ -312,6 +313,7 @@ impl Application for Spike {
                         hidden: false,
                         // Grants everything, to see what sites ask for.
                         allow_media: Rc::new(|_| true),
+                        claim: Rc::new(|_| false),
                     });
                     let ok = self.view.is_some();
                     self.log(format!("[spike] browser requested: {ok} (scale {scale})"));

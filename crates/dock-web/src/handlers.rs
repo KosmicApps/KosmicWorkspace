@@ -10,7 +10,7 @@ use cosmic::iced::{Rectangle, mouse::Interaction};
 use crate::clipboard::{self, MailRef};
 use crate::renderer::{MSG_MEDIA, MSG_NOTIFY, MSG_SHARE};
 use crate::surface::Region;
-use crate::view::{DialogKind, FindResult, PageDialog, SharedRef, WebEvent};
+use crate::view::{DialogKind, FindResult, Navigation, PageDialog, SharedRef, WebEvent};
 
 pub(crate) fn client(shared: SharedRef, helper: Option<MailRef>) -> Client {
     DockClient::new(
@@ -21,7 +21,7 @@ pub(crate) fn client(shared: SharedRef, helper: Option<MailRef>) -> Client {
         DockPermissionHandler::new(shared.clone()),
         DockJsdialogHandler::new(shared.clone()),
         DockFindHandler::new(shared.clone()),
-        DockRequestHandler::new(DockResourceRequestHandler::new(helper)),
+        DockRequestHandler::new(DockResourceRequestHandler::new(helper), shared.clone()),
         shared,
     )
 }
@@ -558,9 +558,37 @@ wrap_find_handler! {
 wrap_request_handler! {
     struct DockRequestHandler {
         resource: ResourceRequestHandler,
+        shared: SharedRef,
     }
 
     impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            user_gesture: ::std::os::raw::c_int,
+            is_redirect: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            let Some(request) = request else { return 0 };
+            let to = CefString::from(&request.url()).to_string();
+            // Embedded frames are the page's own business, unless they call another program.
+            if to.starts_with("http:") || to.starts_with("https:") {
+                let get = CefString::from(&request.method()).to_string() == "GET";
+                if is_redirect == 1 || !get || frame.is_none_or(|f| f.is_main() != 1) {
+                    return 0;
+                }
+            }
+            let from = browser.and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string());
+            let navigation = Navigation { from: from.unwrap_or_default(), to, clicked: user_gesture == 1 };
+            let claim = self.shared.borrow().claim.clone();
+            if !claim(&navigation) {
+                return 0;
+            }
+            push(&self.shared, WebEvent::Claimed(navigation));
+            1
+        }
+
         fn resource_request_handler(
             &self,
             _browser: Option<&mut Browser>,

@@ -32,6 +32,8 @@ pub struct State {
     pub active: String,
     /// Chromium zoom level per app id; 0 is 100%.
     pub zoom: BTreeMap<String, f64>,
+    /// The desktop entry that had `slack://` links before this app, to give them back to.
+    pub slack_before: String,
     /// Sessions of deleted profiles, removed from disk at the next start.
     pub deleted: Vec<String>,
 }
@@ -46,6 +48,7 @@ impl Default for State {
             fronts: BTreeMap::new(),
             active: String::new(),
             zoom: BTreeMap::new(),
+            slack_before: String::new(),
             deleted: Vec::new(),
         }
     }

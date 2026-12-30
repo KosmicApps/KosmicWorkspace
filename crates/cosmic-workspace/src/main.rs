@@ -9,6 +9,7 @@ mod instance;
 mod script;
 mod settings;
 mod shell;
+mod slack_links;
 mod store;
 mod view;
 

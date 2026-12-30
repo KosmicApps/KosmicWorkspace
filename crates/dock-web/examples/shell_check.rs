@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use cosmic::iced::futures::StreamExt;
-use dock_web::{DialogKind, FindResult, InputEvent, Options, WebEvent, WebView, engine};
+use dock_web::{DialogKind, FindResult, InputEvent, Navigation, Options, WebEvent, WebView, engine};
 
 const PAGE: &str = "<!doctype html><title>start</title><body style='height:3000px'>
 <p>apple pear apple</p><p>apple</p>
@@ -20,6 +20,7 @@ const PAGE: &str = "<!doctype html><title>start</title><body style='height:3000p
 struct Check {
     view: WebView,
     console: Vec<String>,
+    claimed: Vec<Navigation>,
     failures: u32,
 }
 
@@ -37,10 +38,14 @@ impl Check {
             engine::pump();
             pumps += 1;
             for event in self.view.take_events() {
-                if let WebEvent::Console(line) = event
-                    && let Some((_, m)) = line.split_once("[check]")
-                {
-                    self.console.push(m.to_string());
+                match event {
+                    WebEvent::Console(line) => {
+                        if let Some((_, m)) = line.split_once("[check]") {
+                            self.console.push(m.to_string());
+                        }
+                    }
+                    WebEvent::Claimed(n) => self.claimed.push(n),
+                    _ => {}
                 }
             }
         }
@@ -59,6 +64,32 @@ impl Check {
     fn report(&mut self, name: &str, ok: bool) {
         println!("{} {name}", if ok { "ok  " } else { "FAIL" });
         self.failures += !ok as u32;
+    }
+
+    fn click(&self, x: i32, y: i32) {
+        for pressed in [true, false] {
+            self.view.input(InputEvent::MouseButton {
+                button: dock_web::input::MouseButton::Left,
+                pressed,
+                x,
+                y,
+                click_count: 1,
+                modifiers: 0,
+            });
+        }
+    }
+
+    /// Runs `js`, clicks if asked, and returns the one navigation claimed.
+    async fn claims(&mut self, js: &str, click: bool) -> Option<Navigation> {
+        self.claimed.clear();
+        self.view.execute_js(js);
+        self.until(200, |_| false).await;
+        if click {
+            self.click(200, 200);
+        }
+        self.until(3000, |c| !c.claimed.is_empty()).await;
+        self.until(300, |_| false).await;
+        (self.claimed.len() == 1).then(|| self.claimed.remove(0))
     }
 
     async fn dialog(&mut self, js: &str) -> Option<dock_web::PageDialog> {
@@ -106,9 +137,10 @@ async fn run(root: &Path) -> u32 {
         scale: 1.0,
         hidden: true,
         allow_media: Rc::new(|_| false),
+        claim: Rc::new(|n| n.to.starts_with("slack:") || n.to.contains("other.invalid")),
     })
     .expect("a browser");
-    let mut c = Check { view, console: Vec::new(), failures: 0 };
+    let mut c = Check { view, console: Vec::new(), claimed: Vec::new(), failures: 0 };
 
     let created = c.until(10_000, |c| c.view.is_created()).await.0;
     c.report("the browser is created with on-demand pumping", created);
@@ -168,20 +200,24 @@ async fn run(root: &Path) -> u32 {
     let ok = c.logged("NotAllowedError").await;
     c.report("the microphone is refused when the app says so", ok);
 
+    let cover = "document.body.innerHTML = '<a href=\"https://other.invalid/x\" style=\"position:fixed;inset:0\">x</a>'";
+    let n = c.claims(cover, true).await;
+    let ok = n.is_some_and(|n| n.clicked && n.from == url && n.to == "https://other.invalid/x");
+    c.report("a clicked link can be claimed", ok);
+    let n = c.claims("location.href = 'slack://channel?team=T1&id=C1'", false).await;
+    c.report("so can a call to another program", n.is_some_and(|n| n.to == "slack://channel?team=T1&id=C1"));
+    let frame = "document.body.append(Object.assign(document.createElement('iframe'), {src: 'slack://open?team=T1'}))";
+    let n = c.claims(frame, false).await;
+    c.report("even from an embedded frame", n.is_some_and(|n| n.to.starts_with("slack://open")));
+    c.view.execute_js("document.body.innerHTML = ''; console.log('[check]' + document.title)");
+    let ok = c.logged("start").await;
+    c.report("and the page stays", ok);
+
     c.view.execute_js("addEventListener('beforeunload', (e) => e.preventDefault()); console.log('[check]set')");
     c.logged("set").await;
     // Browsers only ask if the user has touched the page.
     c.view.input(InputEvent::Focus(true));
-    for pressed in [true, false] {
-        c.view.input(InputEvent::MouseButton {
-            button: dock_web::input::MouseButton::Left,
-            pressed,
-            x: 200,
-            y: 200,
-            click_count: 1,
-            modifiers: 0,
-        });
-    }
+    c.click(200, 200);
     c.until(300, |_| false).await;
     c.view.execute_js("window.edited = true");
     for (leave, name, want) in [(false, "staying keeps the page", "true"), (true, "leaving reloads it", "undefined")] {

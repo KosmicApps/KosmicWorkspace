@@ -121,6 +121,7 @@ fn run(root: &Path) -> bool {
         scale: 1.0,
         hidden: false,
         allow_media: Rc::new(|_| true),
+        claim: Rc::new(|_| false),
     })
     .expect("a browser");
     let end = Instant::now() + Duration::from_secs(8);
