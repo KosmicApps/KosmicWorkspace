@@ -5,7 +5,7 @@
 Type=Application
 Name=KosmicWorkspace
 Comment=Slack, Gmail, Calendar, WhatsApp, Meet and Jira in one window
-Exec=@HOME@/.local/bin/kosmic-workspace %u
+Exec=@LAUNCHER@ %u
 Icon=com.kosmicapps.Workspace
 Terminal=false
 Categories=Network;Chat;Email;

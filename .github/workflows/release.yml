@@ -1,0 +1,133 @@
+name: Release KosmicWorkspace
+
+# A tag builds the .deb and .rpm packages, tests that they install and start on clean systems, and
+# publishes them to the tag's GitHub release. KosmicApps/packages then signs them and adds them to
+# packages.kosmicapps.com. Running the workflow by hand (workflow_dispatch) builds and tests
+# everything without publishing.
+on:
+  push:
+    tags:
+      - '**'
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.99.0
+  CEF_PATH: /home/runner/cef
+
+jobs:
+  # Built on Ubuntu 24.04 so the packages need glibc 2.39 at most, which every target has.
+  packages:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config just dpkg-dev desktop-file-utils \
+            libglib2.0-dev libxkbcommon-dev libwayland-dev libssl-dev libfontconfig-dev \
+            libfreetype-dev libudev-dev libegl-dev libnss3-dev libatk1.0-dev \
+            libatk-bridge2.0-dev libatspi2.0-dev libcups2-dev libxcomposite-dev \
+            libxdamage-dev libxfixes-dev libxrandr-dev libgbm-dev libpango1.0-dev \
+            libcairo2-dev libasound2-dev libdbus-1-dev
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+
+      - name: Install packaging tools
+        run: cargo install --locked cargo-deb@3.8.0 cargo-generate-rpm@0.21.1
+
+      - name: Download CEF
+        run: just cef
+
+      - name: Lint and test
+        run: just check
+
+      - name: Build the .deb and .rpm
+        run: |
+          just stage
+          just deb
+          just rpm
+          desktop-file-validate target/pkg/com.kosmicapps.Workspace.desktop
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist
+          if-no-files-found: error
+
+  # Installs the package on clean systems, without recommended packages, and starts the app there
+  # on a display that nobody sees.
+  install-test:
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:13', 'fedora:44', 'fedora:45']
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+      - name: Install and start
+        run: |
+          docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" ${{ matrix.image }} sh /src/packaging/test-install.sh
+
+  # Ubuntu 24.04 stops programs from making the browser's sandbox unless AppArmor allows it. That
+  # can't be seen in a container, so this installs on the runner itself.
+  sandbox-test:
+    needs: packages
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+      - name: Install and start with the restriction on
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          sudo env KEEP_USER="$USER" sh packaging/test-install.sh
+
+  publish:
+    needs: [packages, install-test, sandbox-test]
+    if: ${{ startsWith(github.ref, 'refs/tags/') && !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: dist
+      - name: Publish GitHub release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum *.deb *.rpm > SHA256SUMS
+          cat SHA256SUMS
+          if gh release view -- "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload --clobber -- "$GITHUB_REF_NAME" *.deb *.rpm SHA256SUMS
+          else
+            gh release create --verify-tag --generate-notes -- "$GITHUB_REF_NAME" *.deb *.rpm SHA256SUMS
+          fi

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.kosmicapps.Workspace</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>KosmicWorkspace</name>
+  <summary>Your web apps side by side in one window</summary>
+  <description>
+    <p>Keep Slack, Gmail, Calendar, Meet, WhatsApp and Jira together in one window for the COSMIC desktop.</p>
+    <ul>
+      <li>Profiles, such as Work and Personal, each with its own services and sign-ins</li>
+      <li>Links open in the app they belong to</li>
+      <li>A status bar that shows which app is using your camera or microphone</li>
+    </ul>
+  </description>
+  <developer id="com.kosmicapps">
+    <name>KosmicApps</name>
+  </developer>
+  <url type="homepage">https://kosmicapps.com</url>
+  <url type="bugtracker">https://github.com/KosmicApps/KosmicWorkspace/issues</url>
+  <url type="vcs-browser">https://github.com/KosmicApps/KosmicWorkspace</url>
+  <launchable type="desktop-id">com.kosmicapps.Workspace.desktop</launchable>
+  <provides>
+    <id>com.system76.CosmicApplication</id>
+    <binary>kosmic-workspace</binary>
+  </provides>
+  <categories>
+    <category>COSMIC</category>
+    <category>Network</category>
+  </categories>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+</component>

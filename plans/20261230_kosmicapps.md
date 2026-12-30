@@ -1,7 +1,7 @@
 # KosmicApps: one home, key and website for all the apps
 
-Status: the names are agreed and this app is renamed (step 1). Everything else waits for approval.
-Nothing public has been changed.
+Status: approved. Built locally: this app's rename (step 1), KosmicMail (3) and KosmicWorkspace's
+packages (5). The maintainer has renamed the GitHub organisation (2). Nothing has been pushed yet.
 
 ## Context
 The maintainer wants one GitHub organisation, signing key and website for all their apps. They chose
@@ -68,8 +68,8 @@ folder `~/Code/cosmic-workspace`.
   pass through the agent.
 - One version of each app is kept: about 160 MB for mail and 300 MB for workspace. If that outgrows
   Pages, it can move to Cloudflare R2 at the same address.
-- Every app's package installs the same repository file, from a small `kosmicapps-repository`
-  package that they depend on. Two apps can't both own one file.
+- Every app's package carries the same repository file, and its install script puts it in place on a
+  first install if it's missing. It's removed with the last app. Two apps can't both own one file.
 - `packages.cosmicmail.app` is switched off once KosmicMail is out. A computer that still has
   CosmicMail would then see a warning from `apt update`; the website says how to remove it.
 
@@ -107,14 +107,17 @@ The website goes live last, so it never offers a download that isn't there.
 - [x] This app builds, passes its lint, unit tests and scripted checks under the new name, and saved
       cookies and storage survive the move (rehearsed on throwaway folders).
 - [ ] The maintainer opens KosmicWorkspace and is still signed in.
-- [ ] After the rename, old GitHub links redirect.
+- [x] After the rename, old GitHub links redirect.
 - [ ] A trial run of each release workflow passes with a throwaway key and publishes nothing.
 - [ ] In clean Ubuntu, Debian and Fedora containers, both apps install together from the new
       repository, and signatures verify against
       `1BFD A262 1E66 268C C40B 5897 99E9 2300 A7CC 54AC`.
 - [ ] Installing KosmicMail over CosmicMail 0.3.1 removes the old app, and following the website's note
       leaves no warnings from `apt update`.
-- [ ] The packaged KosmicWorkspace starts with its sandbox on, on Ubuntu 24.04 and Fedora.
+- [x] The packaged KosmicWorkspace installs, starts with its sandbox on and is removed cleanly in clean
+      Ubuntu 24.04 and 26.04, Debian 13 and Fedora 45 containers (`packaging/test-install.sh`).
+- [ ] The same on Ubuntu 24.04 with its limit on sandboxes turned on. That needs a real machine, so
+      the release workflow's `sandbox-test` job does it.
 - [ ] The website works at phone and desktop widths, in light and dark, and every link resolves.
 - [ ] The maintainer installs both apps from the website, and a later release arrives through the
       normal system update.
@@ -123,3 +126,11 @@ The website goes live last, so it never offers a download that isn't there.
 - 2026-12-30: First written for the name CosmicApps, which is taken on GitHub. The maintainer chose
   Kosmic names, bought `kosmicapps.com`, and decided KosmicMail starts from scratch.
 - 2026-12-30: This replaces the names in `20261229_rename.md`. Older plans keep the old names.
+- 2026-12-30: Dock's author is happy for KosmicWorkspace to be public. The maintainer emailed System76
+  and renamed the GitHub organisation to `KosmicApps`.
+- 2026-12-30: The planned `kosmicapps-repository` package was dropped: somebody installing a downloaded
+  `.deb` doesn't have the repository yet, so apt couldn't find it.
+- 2026-12-30: The packages are 129 MB (`.deb`) and 136 MB (`.rpm`), built in an Ubuntu 24.04 container.
+  The `.rpm` lists its libraries by hand: the automatic list included our own `libcef.so` and
+  libraries that only Ubuntu's libraries need, so Fedora refused it.
+- 2026-12-30: The whole git history was searched for keys, tokens and private addresses. None found.

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Adds the KosmicApps package repository on a first install, so updates arrive with apt. Every
+# KosmicApps app shares the file, so no package can own it.
+set -e
+file=/etc/apt/sources.list.d/kosmicapps.sources
+if [ "$1" = configure ] && [ -z "$2" ] && [ ! -e "$file" ]; then
+    install -Dm644 /usr/share/kosmic-workspace/kosmicapps.sources "$file"
+fi
+# Load the sandbox permission now rather than at the next restart. Older versions of AppArmor don't
+# know the profile, and don't need it.
+if [ "$1" = configure ] && [ -d /sys/kernel/security/apparmor ] && command -v apparmor_parser >/dev/null; then
+    apparmor_parser -r -T -W /etc/apparmor.d/kosmic-workspace 2>/dev/null || true
+fi
+#DEBHELPER#

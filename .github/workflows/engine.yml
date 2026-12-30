@@ -1,0 +1,37 @@
+name: Check for a newer browser engine
+
+# KosmicWorkspace includes Chromium, so it needs a new release when Chromium's security fixes come
+# out. Every Monday this opens an issue if there's a newer version of the `cef` crate.
+on:
+  schedule:
+    - cron: '0 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ours=$(sed -n 's/^cef = "=\(.*\)"/\1/p' Cargo.toml)
+          test -n "$ours"
+          newest=$(curl -fsSL -A kosmic-workspace-engine-check https://crates.io/api/v1/crates/cef | jq -er .crate.max_stable_version)
+          newest=${newest%%+*}  # Without CEF's own version, as in 158.1.1+158.0.7.
+          echo "Ours: $ours. Newest: $newest."
+          if [ "$ours" = "$newest" ] || [ "$(printf '%s\n%s\n' "$ours" "$newest" | sort -V | tail -n 1)" = "$ours" ]; then
+            exit 0
+          fi
+          title="Update the browser engine to cef $newest"
+          if [ "$(gh issue list --state all --search "\"$title\" in:title" --json title --jq length)" = 0 ]; then
+            gh issue create --title "$title" --body "The app uses cef $ours. Change it in Cargo.toml and the justfile, run the checks, and release."
+          fi

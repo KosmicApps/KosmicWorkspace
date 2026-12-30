@@ -1,0 +1,11 @@
+#!/bin/sh
+# Removes the KosmicApps package repository when the last app that uses it is purged.
+set -e
+if [ "$1" = purge ]; then
+    used=
+    for app in /usr/share/*/kosmicapps.sources; do
+        [ -e "$app" ] && used=yes
+    done
+    [ -n "$used" ] || rm -f /etc/apt/sources.list.d/kosmicapps.sources
+fi
+#DEBHELPER#

@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
+homepage = "https://kosmicapps.com"
+repository = "https://github.com/KosmicApps/KosmicWorkspace"
 
 [features]
 # Drives the app from `KOSMIC_WORKSPACE_SCRIPT` and saves pictures of its own window, for checks.
@@ -24,3 +26,107 @@ zbus = { version = "6", default-features = false, features = ["tokio"] }
 [dependencies.libcosmic]
 workspace = true
 features = ["winit", "tokio", "wayland", "wgpu", "multi-window", "single-instance"]
+
+# `.deb` and `.rpm` packages, built by `just deb` and `just rpm` from the files that `just stage`
+# puts in target/pkg.
+[package.metadata.deb]
+name = "kosmic-workspace"
+maintainer = "KosmicApps <hello@kosmicapps.com>"
+copyright = "KosmicWorkspace contributors"
+license-file = ["../../LICENSE", "0"]
+section = "net"
+priority = "optional"
+depends = "$auto, libwayland-client0, libwayland-egl1, libegl1, libnotify-bin, xdg-utils"
+recommends = "xdg-desktop-portal, libvulkan1, gnome-keyring | org.freedesktop.secrets"
+maintainer-scripts = "../../packaging/deb"
+extended-description = """\
+KosmicWorkspace keeps Slack, Gmail, Calendar, Meet, WhatsApp and Jira side by side in one \
+window, for the COSMIC desktop. Work and personal profiles have their own services and sign-ins, \
+and links open in the app they belong to."""
+conf-files = ["/etc/apparmor.d/kosmic-workspace"]
+assets = [
+    ["../../target/pkg/launcher", "usr/bin/kosmic-workspace", "755"],
+    ["../../target/pkg/lib/kosmic-workspace", "usr/lib/kosmic-workspace/", "755"],
+    ["../../target/pkg/lib/*.so*", "usr/lib/kosmic-workspace/", "644"],
+    ["../../target/pkg/lib/*.pak", "usr/lib/kosmic-workspace/", "644"],
+    ["../../target/pkg/lib/*.bin", "usr/lib/kosmic-workspace/", "644"],
+    ["../../target/pkg/lib/icudtl.dat", "usr/lib/kosmic-workspace/", "644"],
+    ["../../target/pkg/lib/vk_swiftshader_icd.json", "usr/lib/kosmic-workspace/", "644"],
+    ["../../target/pkg/lib/locales/*.pak", "usr/lib/kosmic-workspace/locales/", "644"],
+    ["../../target/pkg/com.kosmicapps.Workspace.desktop", "usr/share/applications/", "644"],
+    ["../../data/com.kosmicapps.Workspace.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../data/kosmic-workspace.svg", "usr/share/icons/hicolor/scalable/apps/com.kosmicapps.Workspace.svg", "644"],
+    ["../../packaging/kosmic-workspace.apparmor", "etc/apparmor.d/kosmic-workspace", "644"],
+    ["../../packaging/CEF-LICENSE.txt", "usr/share/doc/kosmic-workspace/", "644"],
+    ["../../target/pkg/CREDITS.html", "usr/share/doc/kosmic-workspace/", "644"],
+    # The apt repository, which packaging/deb/postinst adds so updates arrive with apt.
+    ["../../target/pkg/kosmicapps.sources", "usr/share/kosmic-workspace/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "kosmic-workspace"
+summary = "Web apps side by side in one window, for the COSMIC desktop"
+url = "https://kosmicapps.com"
+assets = [
+    { source = "target/pkg/launcher", dest = "/usr/bin/kosmic-workspace", mode = "755" },
+    { source = "target/pkg/lib/kosmic-workspace", dest = "/usr/lib/kosmic-workspace/kosmic-workspace", mode = "755" },
+    { source = "target/pkg/lib/*.so*", dest = "/usr/lib/kosmic-workspace/", mode = "755" },
+    { source = "target/pkg/lib/*.pak", dest = "/usr/lib/kosmic-workspace/", mode = "644" },
+    { source = "target/pkg/lib/*.bin", dest = "/usr/lib/kosmic-workspace/", mode = "644" },
+    { source = "target/pkg/lib/icudtl.dat", dest = "/usr/lib/kosmic-workspace/icudtl.dat", mode = "644" },
+    { source = "target/pkg/lib/vk_swiftshader_icd.json", dest = "/usr/lib/kosmic-workspace/vk_swiftshader_icd.json", mode = "644" },
+    { source = "target/pkg/lib/locales/*.pak", dest = "/usr/lib/kosmic-workspace/locales/", mode = "644" },
+    { source = "target/pkg/com.kosmicapps.Workspace.desktop", dest = "/usr/share/applications/com.kosmicapps.Workspace.desktop", mode = "644" },
+    { source = "data/com.kosmicapps.Workspace.metainfo.xml", dest = "/usr/share/metainfo/com.kosmicapps.Workspace.metainfo.xml", mode = "644" },
+    { source = "data/kosmic-workspace.svg", dest = "/usr/share/icons/hicolor/scalable/apps/com.kosmicapps.Workspace.svg", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/kosmic-workspace/LICENSE", mode = "644", doc = true },
+    { source = "packaging/CEF-LICENSE.txt", dest = "/usr/share/licenses/kosmic-workspace/CEF-LICENSE.txt", mode = "644", doc = true },
+    { source = "target/pkg/CREDITS.html", dest = "/usr/share/licenses/kosmic-workspace/CREDITS.html", mode = "644", doc = true },
+    # The dnf and zypper repository, which packaging/rpm/post.sh adds so updates arrive with them.
+    { source = "packaging/kosmicapps.repo", dest = "/usr/share/kosmic-workspace/kosmicapps.repo", mode = "644" },
+]
+# Listed below instead: the automatic list includes our own libcef.so, and libraries that only
+# the build system's libraries need.
+auto-req = "no"
+post_install_script = "packaging/rpm/post.sh"
+post_uninstall_script = "packaging/rpm/postun.sh"
+
+# What `readelf -d` says the program and CEF need, then what's loaded or run later.
+[package.metadata.generate-rpm.requires]
+"libc.so.6(GLIBC_2.39)(64bit)" = "*"
+"libasound.so.2()(64bit)" = "*"
+"libatk-1.0.so.0()(64bit)" = "*"
+"libatk-bridge-2.0.so.0()(64bit)" = "*"
+"libatspi.so.0()(64bit)" = "*"
+"libcairo.so.2()(64bit)" = "*"
+"libcups.so.2()(64bit)" = "*"
+"libdbus-1.so.3()(64bit)" = "*"
+"libexpat.so.1()(64bit)" = "*"
+"libgbm.so.1()(64bit)" = "*"
+"libgcc_s.so.1()(64bit)" = "*"
+"libgio-2.0.so.0()(64bit)" = "*"
+"libglib-2.0.so.0()(64bit)" = "*"
+"libgobject-2.0.so.0()(64bit)" = "*"
+"libnspr4.so()(64bit)" = "*"
+"libnss3.so()(64bit)" = "*"
+"libnssutil3.so()(64bit)" = "*"
+"libpango-1.0.so.0()(64bit)" = "*"
+"libsmime3.so()(64bit)" = "*"
+"libudev.so.1()(64bit)" = "*"
+"libX11.so.6()(64bit)" = "*"
+"libxcb.so.1()(64bit)" = "*"
+"libXcomposite.so.1()(64bit)" = "*"
+"libXdamage.so.1()(64bit)" = "*"
+"libXext.so.6()(64bit)" = "*"
+"libXfixes.so.3()(64bit)" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+"libXrandr.so.2()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"
+"libEGL.so.1()(64bit)" = "*"
+"/usr/bin/notify-send" = "*"
+"/usr/bin/xdg-open" = "*"
+
+[package.metadata.generate-rpm.recommends]
+xdg-desktop-portal = "*"
+"libvulkan.so.1()(64bit)" = "*"

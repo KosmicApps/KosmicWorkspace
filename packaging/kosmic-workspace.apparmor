@@ -1,0 +1,10 @@
+# Lets KosmicWorkspace's browser engine set up its sandbox, which Ubuntu 24.04 and later otherwise
+# refuse. It allows everything else, as if there were no profile. Google Chrome's does the same.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile kosmic-workspace /usr/lib/kosmic-workspace/kosmic-workspace flags=(unconfined) {
+  userns,
+
+  include if exists <local/kosmic-workspace>
+}
