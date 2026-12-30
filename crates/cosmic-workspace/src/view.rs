@@ -25,14 +25,54 @@ pub fn window(dock: &Dock) -> Element<'_, Message> {
     }
     widget::row::with_capacity(2)
         .push(widget::scrollable(sidebar.width(SIDEBAR)).width(SIDEBAR).height(Length::Fill))
-        .push(container(page(dock)).padding([0, GAP, bottom_band(dock.is_maximized()), 0]).width(Length::Fill).height(Length::Fill))
+        .push(
+            widget::column::with_capacity(2)
+                .push(container(page(dock)).padding([0, GAP, 0, 0]).width(Length::Fill).height(Length::Fill))
+                .push(status_bar(dock)),
+        )
         .into()
 }
 
-/// Space below the page, as tall as COSMIC's title bar so the page sits evenly between
-/// the two. Status indicators can go here. Heights are from libcosmic's `header_bar`,
+/// The strip below the page.
+fn status_bar(dock: &Dock) -> Element<'_, Message> {
+    let mut bar = widget::row::with_capacity(dock.slots.len()).spacing(4).align_y(Alignment::Center);
+    for (i, slot) in dock.slots.iter().enumerate().filter(|(_, s)| s.media.camera || s.media.mic) {
+        bar = bar.push(media_indicator(i, slot));
+    }
+    container(bar)
+        .padding([0, GAP, 0, 0])
+        .width(Length::Fill)
+        .center_y(Length::Fixed(bar_height(dock.is_maximized()).into()))
+        .into()
+}
+
+/// Says an app is using the microphone or camera. A click goes to the app.
+fn media_indicator(i: usize, slot: &Slot) -> Element<'_, Message> {
+    let name = &slot.app.name;
+    let used = match (slot.media.mic, slot.media.camera) {
+        (true, true) => "microphone and camera",
+        (true, false) => "microphone",
+        _ => "camera",
+    };
+    let symbol = |name: &'static str| {
+        icon::from_name(name).size(16).icon().class(theme::Svg::custom(|t| widget::svg::Style {
+            color: Some(t.cosmic().accent_text_color().into()),
+        }))
+    };
+    let row = widget::row::with_capacity(3)
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .push(slot.media.mic.then(|| symbol("audio-input-microphone-symbolic")))
+        .push(slot.media.camera.then(|| symbol("camera-web-symbolic")))
+        .push(text::body(name.as_str()));
+    let button = button::custom(row).padding([4, 10]).class(theme::Button::Text).on_press(Message::Activate(i));
+    tooltip(button, text::body(format!("{name} is using your {used}")), tooltip::Position::Top).into()
+}
+
+/// The status bar is as tall as COSMIC's title bar, so the page sits evenly between the
+/// two. Heights are from libcosmic's `header_bar`,
 /// which leaves out the window's 1 px border unless it's maximised.
-fn bottom_band(maximized: bool) -> u16 {
+fn bar_height(maximized: bool) -> u16 {
     let height = match cosmic::config::header_size() {
         Density::Compact => 40,
         Density::Standard | Density::Spacious => 48,

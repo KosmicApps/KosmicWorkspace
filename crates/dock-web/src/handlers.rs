@@ -8,7 +8,7 @@ use cef::*;
 use cosmic::iced::{Rectangle, mouse::Interaction};
 
 use crate::clipboard::{self, MailRef};
-use crate::renderer::{MSG_NOTIFY, MSG_SHARE};
+use crate::renderer::{MSG_MEDIA, MSG_NOTIFY, MSG_SHARE};
 use crate::surface::Region;
 use crate::view::{DialogKind, FindResult, PageDialog, SharedRef, WebEvent};
 
@@ -82,11 +82,15 @@ wrap_client! {
         ) -> ::std::os::raw::c_int {
             let Some(message) = message else { return 0 };
             let name = CefString::from(&message.name()).to_string();
-            if name != MSG_NOTIFY && name != MSG_SHARE {
+            if ![MSG_NOTIFY, MSG_SHARE, MSG_MEDIA].contains(&name.as_str()) {
                 return 0;
             }
             let Some(args) = message.argument_list() else { return 1 };
             let arg = |i| CefString::from(&args.string(i)).to_string();
+            if name == MSG_MEDIA {
+                self.shared.borrow_mut().media_changed(|m| (m.page_camera, m.page_screen) = (arg(0) == "1", arg(1) == "1"));
+                return 1;
+            }
             if name == MSG_SHARE {
                 push(&self.shared, WebEvent::ShareRequested { id: arg(0) });
                 return 1;
@@ -258,7 +262,14 @@ wrap_display_handler! {
             has_video_access: ::std::os::raw::c_int,
             has_audio_access: ::std::os::raw::c_int,
         ) {
-            push(&self.shared, WebEvent::MediaAccess { video: has_video_access == 1, audio: has_audio_access == 1 });
+            let (video, mic) = (has_video_access == 1, has_audio_access == 1);
+            self.shared.borrow_mut().media_changed(|m| {
+                if m.video && !video {
+                    // Also covers pages that are left without saying they stopped.
+                    (m.page_camera, m.page_screen) = (false, false);
+                }
+                (m.video, m.mic) = (video, mic);
+            });
         }
     }
 }

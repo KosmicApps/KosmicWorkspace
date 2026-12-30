@@ -14,7 +14,7 @@ use cosmic::{Application, ApplicationExt, Element};
 use dock_core::apps::{self, App};
 use dock_core::links::{self, Popup};
 use dock_core::shortcuts::{self, Action, Mods};
-use dock_web::{DialogKind, InputEvent, Options, ShareKind, WebEvent, WebView, engine};
+use dock_web::{DialogKind, InputEvent, MediaUse, Options, ShareKind, WebEvent, WebView, engine};
 use url::Url;
 
 use crate::instance;
@@ -78,7 +78,8 @@ pub struct Slot {
     link: Option<String>,
     /// First-time set-up of the browser is done.
     ready: bool,
-    in_call: bool,
+    /// The camera, microphone and screen, as the page uses them now.
+    pub media: MediaUse,
     /// A screen-share request waiting for an answer.
     pub share: Option<String>,
 }
@@ -238,7 +239,7 @@ impl Dock {
                 });
             }
             WebEvent::PermissionGranted { origin, what } => tracing::info!("[permission] {name}: {origin} {what}"),
-            WebEvent::MediaAccess { video, audio } => slot.in_call = video || audio,
+            WebEvent::MediaAccess(used) => slot.media = used,
             WebEvent::ShareRequested { id } => {
                 // A newer request replaces an unanswered one, which is cancelled.
                 let refused = if slot.app.media { slot.share.replace(id) } else { Some(id) };
@@ -383,7 +384,7 @@ impl Dock {
         };
         let slot = &mut self.slots[i];
         let mut told = Task::none();
-        if slot.in_call {
+        if slot.media.any() {
             let notice = format!("{} is in a call, so the link wasn't opened.", slot.app.name);
             told = self.show_notice(notice);
         } else {
@@ -482,7 +483,7 @@ impl Application for Dock {
                 wanted: !app.on_demand,
                 link: None,
                 ready: false,
-                in_call: false,
+                media: MediaUse::default(),
                 share: None,
             })
             .collect();

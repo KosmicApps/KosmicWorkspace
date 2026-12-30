@@ -25,6 +25,10 @@ shell-check:
 camera-check:
     cargo run -p dock-web --release --example camera_check
 
+# Checks the camera, mic and screen-share indicators, with fake devices. No window.
+media-check:
+    cargo run -p dock-web --release --example media_check
+
 # Run CosmicWorkspace from the source tree: `just run`, or `just run https://meet.google.com/…`
 run *args:
     cargo run -p cosmic-workspace --release -- {{args}}

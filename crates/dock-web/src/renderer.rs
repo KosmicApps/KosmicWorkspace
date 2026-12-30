@@ -8,10 +8,14 @@ use cef::*;
 pub(crate) const MSG_NOTIFY: &str = "dock.notify";
 /// Process message sent when a page calls `getDisplayMedia`. Argument: request id.
 pub(crate) const MSG_SHARE: &str = "dock.share";
+/// Process message sent when a page starts or stops a camera or a screen share.
+/// Arguments: "1" if a camera is on, "1" if a screen is shared.
+pub(crate) const MSG_MEDIA: &str = "dock.media";
 
 const NOTIFICATION_SHIM: &str = include_str!("shims/notification.js");
 const BRAND_SHIM: &str = include_str!("shims/brand.js");
 const DISPLAY_MEDIA_SHIM: &str = include_str!("shims/display_media.js");
+const MEDIA_USE_SHIM: &str = include_str!("shims/media_use.js");
 
 pub(crate) fn app(extra_switches: Vec<String>, verbose: bool) -> cef::App {
     DockApp::new(extra_switches, verbose)
@@ -108,7 +112,9 @@ wrap_render_process_handler! {
             let Some(context) = context else { return };
             let Some(global) = context.global() else { return };
 
-            for (name, message, args) in [("__dockNotify", MSG_NOTIFY, 5), ("__dockShare", MSG_SHARE, 1)] {
+            for (name, message, args) in
+                [("__dockNotify", MSG_NOTIFY, 5), ("__dockShare", MSG_SHARE, 1), ("__dockMedia", MSG_MEDIA, 2)]
+            {
                 let mut handler = ForwardHandler::new(message, args);
                 let name = CefString::from(name);
                 let installed = v8_value_create_function(Some(&name), Some(&mut handler)).map(|mut func| {
@@ -122,6 +128,7 @@ wrap_render_process_handler! {
                 ("notification.js", NOTIFICATION_SHIM),
                 ("brand.js", BRAND_SHIM),
                 ("display_media.js", DISPLAY_MEDIA_SHIM),
+                ("media_use.js", MEDIA_USE_SHIM),
             ] {
                 let mut exception = None;
                 let ok = context.eval(

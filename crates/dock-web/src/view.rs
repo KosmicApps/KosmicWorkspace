@@ -27,8 +27,8 @@ pub enum WebEvent {
     Notification { id: String, title: String, body: String, icon: String, tag: String },
     /// A permission was asked for and granted. `what` describes it.
     PermissionGranted { origin: String, what: String },
-    /// Camera/microphone access started or stopped.
-    MediaAccess { video: bool, audio: bool },
+    /// The page started or stopped using the camera, microphone or screen.
+    MediaAccess(MediaUse),
     Console(String),
     /// The page asked to share the screen. Ask the user what to share and answer
     /// with [`WebView::share_chosen`]; the page waits until then.
@@ -36,6 +36,43 @@ pub enum WebEvent {
     /// The user copied something in the page. Put it on the system clipboard, e.g.
     /// with `cosmic::iced::clipboard::write_data`.
     Copied(ClipboardData),
+}
+
+/// What a page is using now. Muting usually keeps the microphone in use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MediaUse {
+    pub camera: bool,
+    pub mic: bool,
+    pub screen: bool,
+}
+
+impl MediaUse {
+    pub fn any(self) -> bool {
+        self.camera || self.mic || self.screen
+    }
+}
+
+/// Where [`MediaUse`] comes from.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MediaSources {
+    /// From Chromium, which counts a shared screen as video.
+    pub video: bool,
+    pub mic: bool,
+    /// From the page's own tracks (`media_use.js`).
+    pub page_camera: bool,
+    pub page_screen: bool,
+}
+
+impl MediaSources {
+    /// Chromium has the last word on whether anything is on. The page is only believed
+    /// when it says the video is a screen and nothing else.
+    fn in_use(self) -> MediaUse {
+        MediaUse {
+            camera: self.video && (self.page_camera || !self.page_screen),
+            mic: self.mic,
+            screen: self.video && self.page_screen,
+        }
+    }
 }
 
 /// A dialog the page is waiting on.
@@ -108,6 +145,7 @@ pub(crate) struct Shared {
     pub hidden: bool,
     pub focused: bool,
     pub allow_media: Rc<dyn Fn(&str) -> bool>,
+    pub media: MediaSources,
     pub dialog: Option<(PageDialog, JsdialogCallback)>,
     pub find: Option<FindResult>,
     /// A search that hasn't selected its first match yet, and its direction.
@@ -116,6 +154,18 @@ pub(crate) struct Shared {
     pub close_when_created: bool,
     /// Input waiting for a paste to load; the first entry is the paste key.
     pub held: Option<VecDeque<InputEvent>>,
+}
+
+impl Shared {
+    /// Applies `change` and reports what's in use if that made a difference.
+    pub fn media_changed(&mut self, change: impl FnOnce(&mut MediaSources)) {
+        let before = self.media.in_use();
+        change(&mut self.media);
+        let now = self.media.in_use();
+        if now != before {
+            self.events.push(WebEvent::MediaAccess(now));
+        }
+    }
 }
 
 pub(crate) type SharedRef = Rc<RefCell<Shared>>;
@@ -169,6 +219,7 @@ impl WebView {
             hidden,
             focused: false,
             allow_media,
+            media: MediaSources::default(),
             dialog: None,
             find: None,
             find_first: None,
@@ -536,5 +587,23 @@ fn send_key(host: &BrowserHost, key: &KeyInput) {
             event.windows_key_code = unit as i32;
             host.send_key_event(Some(&event));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doubt_means_the_camera() {
+        let used = |video, page_camera, page_screen| {
+            let m = MediaSources { video, mic: false, page_camera, page_screen }.in_use();
+            (m.camera, m.screen)
+        };
+        assert_eq!(used(true, false, false), (true, false));
+        assert_eq!(used(true, true, false), (true, false));
+        assert_eq!(used(true, false, true), (false, true));
+        assert_eq!(used(true, true, true), (true, true));
+        assert_eq!(used(false, true, true), (false, false));
     }
 }

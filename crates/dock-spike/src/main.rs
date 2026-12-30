@@ -208,7 +208,7 @@ impl Spike {
                 });
             }
             WebEvent::PermissionGranted { origin, what } => self.log(format!("[permission] {origin}: {what}")),
-            WebEvent::MediaAccess { video, audio } => self.log(format!("[media] video={video} audio={audio}")),
+            WebEvent::MediaAccess(used) => self.log(format!("[media] {used:?}")),
             WebEvent::ShareRequested { id } => {
                 self.log("[share] page asked to share: choose screen or window".into());
                 // A newer request replaces an unanswered one, which is cancelled.
