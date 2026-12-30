@@ -115,8 +115,8 @@ The website goes live last, so it never offers a download that isn't there.
       leaves no warnings from `apt update`.
 - [x] The packaged KosmicWorkspace installs, starts with its sandbox on and is removed cleanly in clean
       Ubuntu 24.04 and 26.04, Debian 13 and Fedora 45 containers (`packaging/test-install.sh`).
-- [ ] The same on Ubuntu 24.04 with its limit on sandboxes turned on. That needs a real machine, so
-      the release workflow's `sandbox-test` job does it.
+- [x] The same on Ubuntu 24.04 with its limit on sandboxes turned on. That needs a real machine, so
+      the release workflow's `sandbox-test` job does it (passed in run 52751257416).
 - [ ] The website works at phone and desktop widths, in light and dark, and every link resolves.
 - [ ] The maintainer installs both apps from the website, and a later release arrives through the
       normal system update.

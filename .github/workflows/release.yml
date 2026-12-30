@@ -85,6 +85,9 @@ jobs:
           path: dist
       - name: Install and start
         run: |
+          # The runner has Ubuntu's limit on sandboxes, and a container can't load the package's
+          # AppArmor profile that lifts it. sandbox-test covers that.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
             -v "$PWD:/src:ro" ${{ matrix.image }} sh /src/packaging/test-install.sh
 
