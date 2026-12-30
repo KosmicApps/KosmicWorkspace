@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use cosmic::app::Core;
 use cosmic::iced::futures::{Stream, StreamExt, stream};
+use cosmic::iced::widget::scrollable;
 use cosmic::iced::window;
 use cosmic::{Application, Task};
 use dock_core::apps::Service;
@@ -22,6 +23,8 @@ pub enum Step {
     Key(String),
     Send(Message2),
     Js(String),
+    /// How far down the settings page to be, from 0 to 1.
+    Scroll(f32),
     Shot(String),
     State(String),
 }
@@ -29,6 +32,9 @@ pub enum Step {
 #[derive(Debug, Clone)]
 pub enum Message2 {
     Escape,
+    ClosePopup,
+    /// "Go to home page" in this app's right-click menu.
+    GoHome(usize),
     Enter,
     Type(String),
     ToggleSettings,
@@ -69,6 +75,9 @@ fn parse(s: &str) -> Option<(u64, Step)> {
         "shot" => Step::Shot(rest),
         "state" => Step::State(rest),
         "escape" => Step::Send(Message2::Escape),
+        "home" => Step::Send(Message2::GoHome(rest.parse().ok()?)),
+        "scroll" => Step::Scroll(rest.parse().ok()?),
+        "close-popup" => Step::Send(Message2::ClosePopup),
         "enter" => Step::Send(Message2::Enter),
         "settings" => Step::Send(Message2::ToggleSettings),
         "profile" => Step::Send(Message2::Profile(rest.parse().ok()?)),
@@ -87,7 +96,7 @@ fn parse(s: &str) -> Option<(u64, Step)> {
     Some((ms, step))
 }
 
-/// A change on the settings page: `add jira`, `media slack on`, `rename Home`…
+/// A change on the settings page: `add jira=acme`, `media slack on`, `rename Home`…
 fn change(s: &str) -> Option<Change> {
     let (verb, rest) = s.split_once(' ').unwrap_or((s, ""));
     let flag = |flag| {
@@ -105,7 +114,19 @@ fn change(s: &str) -> Option<Change> {
         "slack-links" => Change::SlackLinks(rest == "on"),
         "remove" => Change::Remove(rest.into()),
         "site" => Change::Site(rest.into()),
-        "add" => Change::Add(Service::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(rest))?),
+        "search" => Change::Search(rest.into()),
+        // `add github`, `add jira=acme` or `add teams=personal`.
+        "add" => {
+            let (name, site) = rest.split_once('=').unwrap_or((rest, ""));
+            Change::Add(Service::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(name))?, site.into())
+        }
+        "address" => Change::Address(rest.into()),
+        "website" => Change::Website(rest.into()),
+        "add-website" => Change::AddWebsite,
+        "up" => Change::Move { app: rest.into(), up: true },
+        "down" => Change::Move { app: rest.into(), up: false },
+        "downloads" => Change::Downloads((!rest.is_empty()).then(|| rest.into())),
+        "unread" => flag(Flag::Unread)?,
         "media" => flag(Flag::Media)?,
         "start" => flag(Flag::AtStart)?,
         "notify" => flag(Flag::Notifications)?,
@@ -124,6 +145,12 @@ pub fn run(dock: &mut Dock, step: Step) -> Task<cosmic::Action<Message>> {
             }
         }
         Step::Send(Message2::Escape) => dock.update(Message::Escape),
+        Step::Send(Message2::ClosePopup) => dock.update(Message::PopupClose),
+        Step::Scroll(y) => {
+            let to = scrollable::RelativeOffset { x: None, y: Some(y) };
+            scrollable::snap_to(crate::settings::PAGE.clone(), to)
+        }
+        Step::Send(Message2::GoHome(i)) => dock.update(Message::GoHome(i)),
         Step::Send(Message2::Enter) => dock.update(Message::Enter),
         Step::Send(Message2::ToggleSettings) => dock.update(Message::ToggleSettings),
         Step::Send(Message2::Profile(i)) => dock.update(Message::Profile(i)),

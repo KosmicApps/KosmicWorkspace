@@ -294,6 +294,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "serde",
+ "serde_repr",
  "tokio",
  "wayland-backend",
  "wayland-client",
@@ -1574,7 +1575,7 @@ dependencies = [
 
 [[package]]
 name = "dock-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ron",
  "serde",
@@ -1583,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "dock-spike"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dock-web",
  "libcosmic",
@@ -1594,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "dock-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cef",
  "iced_wgpu",
@@ -3248,10 +3249,12 @@ dependencies = [
 
 [[package]]
 name = "kosmic-workspace"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "dirs",
  "dock-core",
  "dock-web",
+ "image",
  "libcosmic",
  "serde",
  "tokio",

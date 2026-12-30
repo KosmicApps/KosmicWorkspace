@@ -21,11 +21,21 @@ pub enum Startup {
     Browser,
 }
 
+static STARTED_DARK: AtomicBool = AtomicBool::new(false);
+
+/// What [`Config::dark`] was.
+pub(crate) fn started_dark() -> bool {
+    STARTED_DARK.load(Ordering::SeqCst)
+}
+
 pub struct Config {
     /// Root folder for all profiles' caches and cookies.
     pub root_cache: PathBuf,
     /// Extra Chromium switches, e.g. `ozone-platform=wayland` (no leading dashes).
     pub extra_switches: Vec<String>,
+    /// Whether pages that follow the system start dark. Views can differ later, but this
+    /// one is there from a page's first moment.
+    pub dark: bool,
     /// Log level for CEF's own logging to stderr.
     pub verbose: bool,
 }
@@ -79,7 +89,13 @@ pub fn start(config: &Config) -> Result<Startup, String> {
     let cmd = args.as_cmd_line().ok_or("couldn't read the command line")?;
     let is_browser = cmd.has_switch(Some(&CefString::from("type"))) != 1;
 
-    let mut app = renderer::app(config.extra_switches.clone(), config.verbose);
+    let mut switches = config.extra_switches.clone();
+    if config.dark {
+        // Off-screen browsers don't look at the desktop's setting themselves.
+        switches.push("force-dark-mode".into());
+        STARTED_DARK.store(true, Ordering::SeqCst);
+    }
+    let mut app = renderer::app(switches, config.verbose);
     let code = cef::execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
     if !is_browser {
         return Ok(Startup::Helper(code));

@@ -25,12 +25,18 @@ impl Profile {
     }
 
     pub fn has(&self, service: Service) -> bool {
-        self.apps.iter().any(|a| apps::service(&a.url) == Some(service))
+        self.apps.iter().any(|a| !a.custom && apps::service(&a.url) == Some(service))
     }
 
     /// Services it doesn't have yet.
     pub fn missing(&self) -> Vec<Service> {
         Service::ALL.into_iter().filter(|s| !self.has(*s)).collect()
+    }
+
+    /// The Atlassian site its Jira or Confluence uses, as the other one's is the same.
+    pub fn atlassian_site(&self) -> Option<String> {
+        let mut own = self.apps.iter().filter(|a| a.url.contains(".atlassian.net"));
+        own.find_map(|a| apps::atlassian_site(&a.url))
     }
 
     fn own_name(&self, name: &str) -> String {
@@ -86,12 +92,48 @@ pub fn add_service(profiles: &mut [Profile], at: usize, service: Service, site: 
     let profile = profiles.get(at).filter(|p| !p.has(service))?;
     let mut app = service.app(site)?;
     app.session = profile.own_name(&app.session);
-    let base = profile.own_name(&app.id);
-    let used = |id: &str| profiles.iter().flat_map(|p| &p.apps).any(|a| a.id == id);
-    app.id = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(|id| !used(id))?;
+    app.id = free(profile.own_name(&app.id), |id| all(profiles).any(|a| a.id == id));
     let id = app.id.clone();
     profiles[at].apps.push(app);
     Some(id)
+}
+
+/// Adds any website to the profile at `at`, with a sign-in of its own. `None` if the address
+/// is wrong. `deleted` are sessions waiting to be removed from disk. Returns the new app's id.
+pub fn add_website(profiles: &mut [Profile], at: usize, address: &str, name: &str, deleted: &[String]) -> Option<String> {
+    let profile = profiles.get(at)?;
+    let mut app = apps::website(address, name)?;
+    let taken = |id: &str| all(profiles).any(|a| a.id == id || a.session == id) || deleted.iter().any(|d| d == id);
+    app.id = free(profile.own_name(&app.id), taken);
+    app.session = app.id.clone();
+    let id = app.id.clone();
+    profiles[at].apps.push(app);
+    Some(id)
+}
+
+/// Moves an app one place up or down in its profile. Whether it moved.
+pub fn shift(profile: &mut Profile, app: &str, up: bool) -> bool {
+    let Some(i) = profile.apps.iter().position(|a| a.id == app) else { return false };
+    let to = if up { i.checked_sub(1) } else { Some(i + 1).filter(|i| *i < profile.apps.len()) };
+    if let Some(to) = to {
+        profile.apps.swap(i, to);
+    }
+    to.is_some()
+}
+
+fn all(profiles: &[Profile]) -> impl Iterator<Item = &App> {
+    profiles.iter().flat_map(|p| &p.apps)
+}
+
+/// `base`, or else `base-2`, `base-3`…
+fn free(base: String, taken: impl Fn(&str) -> bool) -> String {
+    let mut n = 1;
+    let mut id = base.clone();
+    while taken(&id) {
+        n += 1;
+        id = format!("{base}-{n}");
+    }
+    id
 }
 
 /// Removes the profile at `at` and returns the sessions nobody uses any more, including
@@ -101,7 +143,7 @@ pub fn delete(profiles: &mut Vec<Profile>, at: usize) -> Vec<String> {
         return Vec::new();
     }
     let gone = profiles.remove(at);
-    let mut sessions: Vec<String> = Service::ALL.iter().filter_map(|s| s.app("x")).map(|a| gone.own_name(&a.session)).collect();
+    let mut sessions: Vec<String> = Service::ALL.iter().map(|s| gone.own_name(s.session())).collect();
     sessions.extend(gone.apps.iter().map(|a| a.session.clone()));
     sessions.sort();
     sessions.dedup();
@@ -162,7 +204,8 @@ mod tests {
     fn a_service_added_back_finds_its_sign_in() {
         let mut all = work();
         all[0].apps.retain(|a| a.id != "slack");
-        assert_eq!(all[0].missing(), [Service::Slack, Service::Jira]);
+        let missing = all[0].missing();
+        assert!(missing.contains(&Service::Slack) && missing.contains(&Service::Jira) && !missing.contains(&Service::Gmail));
         assert_eq!(add_service(&mut all, 0, Service::Slack, "").as_deref(), Some("slack"));
         assert_eq!(session(&all[0], Service::Slack), "slack");
         assert_eq!(add_service(&mut all, 0, Service::Jira, "not a site"), None);
@@ -178,7 +221,7 @@ mod tests {
         let shared = App { id: "shared".into(), ..all[0].apps[0].clone() };
         all[at].apps.push(shared);
         let gone = delete(&mut all, at);
-        assert_eq!(gone, ["personal-atlassian", "personal-google", "personal-slack", "personal-whatsapp"]);
+        assert_eq!(gone, Service::ALL.map(|s| format!("personal-{}", s.session())).into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
         assert_eq!(all, work());
         // Not handed to a new profile while they're still on disk.
         let at = add(&mut all, &gone);
@@ -190,8 +233,9 @@ mod tests {
         let mut all = work();
         add(&mut all, &[]);
         let gone = delete(&mut all, 0);
-        assert_eq!(gone, ["atlassian", "google", "slack", "whatsapp"]);
-        assert_eq!(unused(&work(), gone), ["atlassian"]);
+        assert_eq!(gone, Service::ALL.map(Service::session).into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+        let left = unused(&work(), gone);
+        assert!(left.contains(&"atlassian".to_string()) && left.iter().all(|s| !["google", "slack", "whatsapp"].contains(&s.as_str())));
     }
 
     #[test]
@@ -212,5 +256,44 @@ mod tests {
         let mut all = work();
         all.push(Profile { id: "work".into(), name: "Copy".into(), apps: vec![all[0].apps[0].clone()] });
         assert_eq!(problems(&all), ["profile Copy: id \"work\" is used twice", "Slack: id \"slack\" is used twice"]);
+    }
+
+    #[test]
+    fn websites_have_their_own_sign_ins() {
+        let mut all = work();
+        add(&mut all, &[]);
+        let add = |all: &mut Vec<Profile>, at, deleted: &[String]| add_website(all, at, "https://www.example.com/a", " ", deleted);
+        assert_eq!(add(&mut all, 0, &[]).as_deref(), Some("site-example-com"));
+        assert_eq!(add(&mut all, 0, &[]).as_deref(), Some("site-example-com-2"));
+        assert_eq!(add(&mut all, 1, &["personal-site-example-com".into()]).as_deref(), Some("personal-site-example-com-2"));
+        assert_eq!(add_website(&mut all, 0, "me@example.com", "", &[]), None);
+        assert_eq!(problems(&all), Vec::<String>::new());
+        let gone = delete(&mut all, 1);
+        assert!(gone.contains(&"personal-site-example-com-2".to_string()) && gone.contains(&"personal-microsoft".to_string()));
+    }
+
+    #[test]
+    fn a_website_doesnt_count_as_the_service() {
+        let mut all = work();
+        add_website(&mut all, 0, "github.com", "Second GitHub", &[]).unwrap();
+        assert!(all[0].missing().contains(&Service::GitHub));
+        assert_eq!(add_service(&mut all, 0, Service::GitHub, "").as_deref(), Some("github"));
+    }
+
+    #[test]
+    fn apps_move_one_place() {
+        let mut p = work().remove(0);
+        let ids = |p: &Profile| p.apps.iter().take(3).map(|a| a.id.clone()).collect::<Vec<_>>();
+        assert!(shift(&mut p, "gmail", true));
+        assert_eq!(ids(&p), ["gmail", "slack", "calendar"]);
+        assert!(!shift(&mut p, "gmail", true) && !shift(&mut p, "meet", false) && !shift(&mut p, "nope", false));
+    }
+
+    #[test]
+    fn atlassian_services_share_a_site() {
+        let mut all = work();
+        assert_eq!(all[0].atlassian_site(), None);
+        add_service(&mut all, 0, Service::Jira, "acme").unwrap();
+        assert_eq!(all[0].atlassian_site().as_deref(), Some("acme"));
     }
 }

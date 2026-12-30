@@ -82,6 +82,7 @@ impl Check {
 fn main() {
     let root = std::env::temp_dir().join(format!("dock-media-check-{}", std::process::id()));
     let config = engine::Config {
+        dark: false,
         root_cache: root.clone(),
         extra_switches: engine::default_switches(&["use-fake-device-for-media-stream".into()], false),
         verbose: std::env::var_os("KOSMIC_WORKSPACE_CEF_VERBOSE").is_some(),
@@ -115,7 +116,7 @@ fn run(root: &Path) -> u32 {
         scale: 1.0,
         hidden: false,
         allow_media: Rc::new(|_| true),
-        claim: Rc::new(|_| false),
+        ..Options::new(&format!("file://{}", page.display()))
     })
     .expect("a browser");
     let mut c = Check { view, used: MediaUse::default(), said: None, camera_seen: false, failures: 0 };

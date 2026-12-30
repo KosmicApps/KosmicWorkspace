@@ -4,6 +4,8 @@
 //! `slack://` link in the app it belongs to. Extra Chromium switches can be passed in
 //! `KOSMIC_WORKSPACE_CEF_FLAGS`.
 
+mod downloads;
+mod icons;
 mod instance;
 #[cfg(feature = "script")]
 mod script;
@@ -63,6 +65,7 @@ fn main() -> ExitCode {
         .map(|s| s.trim_start_matches('-').to_string())
         .collect();
     let config = engine::Config {
+        dark: !helper && cosmic::theme::system_preference().theme_type.is_dark(),
         root_cache: root.clone(),
         extra_switches: engine::default_switches(&switches, engine::is_wayland()),
         verbose: std::env::var_os("KOSMIC_WORKSPACE_CEF_VERBOSE").is_some(),

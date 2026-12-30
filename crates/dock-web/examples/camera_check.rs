@@ -85,6 +85,7 @@ const PAGE: &str = "<!doctype html><title>camera</title><video autoplay muted wi
 fn main() {
     let root = std::env::temp_dir().join(format!("dock-camera-check-{}", std::process::id()));
     let config = engine::Config {
+        dark: false,
         root_cache: root.clone(),
         extra_switches: engine::default_switches(&["use-fake-device-for-media-stream".into()], false),
         verbose: std::env::var_os("KOSMIC_WORKSPACE_CEF_VERBOSE").is_some(),
@@ -121,7 +122,7 @@ fn run(root: &Path) -> bool {
         scale: 1.0,
         hidden: false,
         allow_media: Rc::new(|_| true),
-        claim: Rc::new(|_| false),
+        ..Options::new(&format!("file://{}", page.display()))
     })
     .expect("a browser");
     let end = Instant::now() + Duration::from_secs(8);

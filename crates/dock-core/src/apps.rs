@@ -28,9 +28,27 @@ pub struct App {
     /// Show the app's desktop notifications.
     #[serde(default = "yes")]
     pub notifications: bool,
+    /// Show how much is unread on its icon.
+    #[serde(default = "yes")]
+    pub unread: bool,
+    /// A website the user typed in, rather than one of [`Service::ALL`].
+    #[serde(default)]
+    pub custom: bool,
     /// Icon colour as `#rrggbb`.
     #[serde(default)]
     pub color: String,
+}
+
+impl App {
+    /// The origins its own pages come from, as far as they're known by name.
+    pub fn origins(&self) -> Vec<String> {
+        let own = Url::parse(&self.url).ok().map(|u| u.origin().ascii_serialization());
+        let named = self.hosts.iter().filter(|h| !h.contains(['*', '/'])).map(|h| format!("https://{h}"));
+        let mut all: Vec<String> = own.into_iter().chain(named).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
 }
 
 fn yes() -> bool {
@@ -90,65 +108,186 @@ pub fn next_eligible(current: usize, forward: bool, eligible: &[bool]) -> Option
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Service {
     Slack,
+    Teams,
+    Discord,
+    Telegram,
+    WhatsApp,
     Gmail,
     Calendar,
     Meet,
-    WhatsApp,
+    Drive,
+    GoogleChat,
+    Outlook,
     Jira,
+    Confluence,
+    GitHub,
+    Linear,
+    Notion,
 }
 
-impl Service {
-    pub const ALL: [Self; 6] = [Self::Slack, Self::Gmail, Self::Calendar, Self::Meet, Self::WhatsApp, Self::Jira];
+/// How services are grouped when choosing one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Chat,
+    Google,
+    Email,
+    Work,
+}
+
+impl Group {
+    pub const ALL: [Self; 4] = [Self::Chat, Self::Google, Self::Email, Self::Work];
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Slack => "Slack",
-            Self::Gmail => "Gmail",
-            Self::Calendar => "Calendar",
-            Self::Meet => "Meet",
-            Self::WhatsApp => "WhatsApp",
-            Self::Jira => "Jira",
+            Self::Chat => "Chat",
+            Self::Google => "Google",
+            Self::Email => "Email",
+            Self::Work => "Work",
+        }
+    }
+}
+
+/// What has to be said when adding a service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    Nothing,
+    /// The customer's own name at `atlassian.net`.
+    Site,
+    /// Whether it's for a work or a personal account, which have different addresses.
+    Account,
+}
+
+/// The answers to [`Asks::Account`], as `site`.
+pub const WORK: &str = "work";
+pub const PERSONAL: &str = "personal";
+
+struct Info {
+    name: &'static str,
+    /// The app's id. Saved, so it never changes.
+    id: &'static str,
+    group: Group,
+    /// `{site}` stands for the customer's name.
+    url: &'static str,
+    session: &'static str,
+    /// Pages that belong to it; see [`App::hosts`].
+    hosts: &'static [&'static str],
+    color: &'static str,
+    media: bool,
+    on_demand: bool,
+}
+
+impl Service {
+    pub const ALL: [Self; 16] = [
+        Self::Slack,
+        Self::Teams,
+        Self::Discord,
+        Self::Telegram,
+        Self::WhatsApp,
+        Self::Gmail,
+        Self::Calendar,
+        Self::Meet,
+        Self::Drive,
+        Self::GoogleChat,
+        Self::Outlook,
+        Self::Jira,
+        Self::Confluence,
+        Self::GitHub,
+        Self::Linear,
+        Self::Notion,
+    ];
+
+    #[rustfmt::skip]
+    fn info(self) -> Info {
+        let info = |name, id, group, url, session, hosts, color| {
+            Info { name, id, group, url, session, hosts, color, media: false, on_demand: false }
+        };
+        use Group::{Chat, Email, Google, Work};
+        match self {
+            Self::Slack => Info { media: true, ..info("Slack", "slack", Chat, "https://app.slack.com/client", "slack",
+                &["slack.com", "*.slack.com"], "#611f69") },
+            Self::Teams => Info { media: true, ..info("Teams", "teams", Chat, "https://teams.microsoft.com/v2/", "microsoft",
+                &["teams.microsoft.com", "teams.cloud.microsoft", "teams.live.com"], "#4d55bd") },
+            Self::Discord => Info { media: true, ..info("Discord", "discord", Chat, "https://discord.com/channels/@me", "discord",
+                &["discord.com"], "#5865f2") },
+            Self::Telegram => Info { media: true, ..info("Telegram", "telegram", Chat, "https://web.telegram.org/a/", "telegram",
+                &["web.telegram.org"], "#279ad1") },
+            Self::WhatsApp => info("WhatsApp", "whatsapp", Chat, "https://web.whatsapp.com/", "whatsapp",
+                &["web.whatsapp.com"], "#127a45"),
+            Self::Gmail => info("Gmail", "gmail", Google, "https://mail.google.com/mail/", "google",
+                &["mail.google.com"], "#c5372c"),
+            Self::Calendar => info("Calendar", "calendar", Google, "https://calendar.google.com/calendar/r", "google",
+                &["calendar.google.com"], "#1a66d0"),
+            Self::Meet => Info { media: true, on_demand: true, ..info("Meet", "meet", Google, "https://meet.google.com/", "google",
+                &["meet.google.com"], "#00796b") },
+            Self::Drive => Info { on_demand: true, ..info("Drive", "drive", Google, "https://drive.google.com/", "google",
+                &["drive.google.com", "docs.google.com", "sheets.google.com", "slides.google.com", "drive.usercontent.google.com"], "#1a73e8") },
+            Self::GoogleChat => Info { media: true, ..info("Google Chat", "google-chat", Google, "https://chat.google.com/", "google",
+                &["chat.google.com", "mail.google.com/chat"], "#00893e") },
+            Self::Outlook => info("Outlook", "outlook", Email, "https://outlook.office.com/mail/", "microsoft",
+                &["outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft", "outlook.live.com"], "#0f6cbd"),
+            Self::Jira => info("Jira", "jira", Work, "https://{site}.atlassian.net/jira", "atlassian",
+                &["{site}.atlassian.net"], "#1868db"),
+            Self::Confluence => Info { on_demand: true, ..info("Confluence", "confluence", Work, "https://{site}.atlassian.net/wiki", "atlassian",
+                &["{site}.atlassian.net/wiki"], "#1868db") },
+            Self::GitHub => Info { on_demand: true, ..info("GitHub", "github", Work, "https://github.com/", "github",
+                &["github.com", "gist.github.com"], "#24292e") },
+            Self::Linear => info("Linear", "linear", Work, "https://linear.app/login", "linear",
+                &["linear.app"], "#5e6ad2"),
+            Self::Notion => Info { on_demand: true, ..info("Notion", "notion", Work, "https://app.notion.com/login", "notion",
+                &["app.notion.com", "www.notion.so", "notion.so"], "#37352f") },
         }
     }
 
-    /// Every customer has their own address, so adding it takes a site name.
-    pub fn needs_site(self) -> bool {
-        self == Self::Jira
+    pub fn name(self) -> &'static str {
+        self.info().name
     }
 
-    /// Its app, as it's first added. `site` is what the user typed as their site, for
-    /// services that need one; `None` if it can't be a site.
+    pub fn group(self) -> Group {
+        self.info().group
+    }
+
+    /// The sign-in it uses, before any profile's prefix.
+    pub fn session(self) -> &'static str {
+        self.info().session
+    }
+
+    pub fn asks(self) -> Asks {
+        match self {
+            Self::Jira | Self::Confluence => Asks::Site,
+            Self::Teams | Self::Outlook => Asks::Account,
+            _ => Asks::Nothing,
+        }
+    }
+
+    /// Its app, as it's first added. `site` is the answer to what it [`asks`](Self::asks);
+    /// `None` if it can't be one.
     pub fn app(self, site: &str) -> Option<App> {
-        let site = if self.needs_site() { jira_site(site)? } else { String::new() };
-        let (url, session, hosts, color): (_, _, &[&str], _) = match self {
-            Self::Slack => ("https://app.slack.com/client", "slack", &["slack.com", "*.slack.com"], "#611f69"),
-            Self::Gmail => ("https://mail.google.com/mail/", "google", &["mail.google.com"], "#c5372c"),
-            Self::Calendar => ("https://calendar.google.com/calendar/r", "google", &["calendar.google.com"], "#1a66d0"),
-            Self::Meet => ("https://meet.google.com/", "google", &["meet.google.com"], "#00796b"),
-            Self::WhatsApp => ("https://web.whatsapp.com/", "whatsapp", &["web.whatsapp.com"], "#127a45"),
-            Self::Jira => ("", "atlassian", &[], "#1868db"),
+        let info = self.info();
+        let site = if self.asks() == Asks::Site { atlassian_site(site)? } else { site.to_string() };
+        let url = match (self, site.as_str()) {
+            (Self::Teams, PERSONAL) => "https://teams.live.com/v2/",
+            (Self::Outlook, PERSONAL) => "https://outlook.live.com/mail/",
+            _ => info.url,
         };
-        let mut app = App {
-            id: self.name().to_lowercase(),
-            name: self.name().into(),
-            url: url.into(),
-            session: session.into(),
-            hosts: hosts.iter().map(|h| h.to_string()).collect(),
-            media: matches!(self, Self::Slack | Self::Meet),
-            on_demand: self == Self::Meet,
+        let fill = |s: &str| s.replace("{site}", &site);
+        Some(App {
+            id: info.id.into(),
+            name: info.name.into(),
+            url: fill(url),
+            session: info.session.into(),
+            hosts: info.hosts.iter().map(|h| fill(h)).collect(),
+            media: info.media,
+            on_demand: info.on_demand,
             notifications: true,
-            color: color.into(),
-        };
-        if self == Self::Jira {
-            app.url = format!("https://{site}.atlassian.net/jira");
-            app.hosts = vec![format!("{site}.atlassian.net")];
-        }
-        Some(app)
+            unread: true,
+            custom: false,
+            color: info.color.into(),
+        })
     }
 }
 
 /// The site name in what the user typed: `acme`, `acme.atlassian.net` or any address there.
-fn jira_site(typed: &str) -> Option<String> {
+pub fn atlassian_site(typed: &str) -> Option<String> {
     let typed = typed.trim().to_lowercase();
     let host = typed.trim_start_matches("https://").trim_start_matches("http://").split('/').next()?;
     let site = host.strip_suffix(".atlassian.net").unwrap_or(host);
@@ -158,17 +297,59 @@ fn jira_site(typed: &str) -> Option<String> {
 /// The well-known service at a web address, whatever the app is called in the list.
 pub fn service(url: &str) -> Option<Service> {
     let url = Url::parse(url).ok()?;
-    [
-        ("slack.com", Service::Slack),
-        ("*.slack.com", Service::Slack),
-        ("mail.google.com", Service::Gmail),
-        ("calendar.google.com", Service::Calendar),
-        ("web.whatsapp.com", Service::WhatsApp),
-        ("meet.google.com", Service::Meet),
-        ("*.atlassian.net", Service::Jira),
-    ]
-    .into_iter()
-    .find_map(|(host, service)| links::matches(&url, host).then_some(service))
+    let rank = |s: Service| {
+        let hosts: Vec<String> = s.info().hosts.iter().map(|h| h.replace("{site}", "*")).collect();
+        links::rank(&url, &hosts)
+    };
+    Service::ALL.into_iter().filter_map(|s| Some((rank(s)?, s))).max_by_key(|(rank, _)| *rank).map(|(_, s)| s)
+}
+
+/// Any website, from what the user typed as its address and name. `None` if the address
+/// can't be one. Its id and session still have to be made unique.
+pub fn website(address: &str, name: &str) -> Option<App> {
+    let address = address.trim();
+    let address = match address.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") => rest,
+        Some(_) => return None,
+        None => address,
+    };
+    let url = Url::parse(&format!("https://{address}")).ok()?;
+    let host = url.host_str()?.to_string();
+    // An `@` is nearly always an email address, and passwords don't belong in settings.
+    if !url.username().is_empty() || url.password().is_some() || !(host.contains('.') || host == "localhost") {
+        return None;
+    }
+    let base = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    let slug: String = base.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let id = format!("site-{}", slug.trim_matches('-'));
+    let name = match name.trim() {
+        "" => base.clone(),
+        name => name.to_string(),
+    };
+    // An address in numbers has no subdomains.
+    let mut hosts = vec![base.clone()];
+    if url.domain().is_some() {
+        hosts.push(format!("*.{base}"));
+    }
+    Some(App {
+        session: id.clone(),
+        id,
+        color: color_for(&base).into(),
+        name,
+        url: url.into(),
+        hosts,
+        media: false,
+        on_demand: false,
+        notifications: true,
+        unread: true,
+        custom: true,
+    })
+}
+
+/// A colour for the letter of a website without an icon, the same every time.
+fn color_for(name: &str) -> &'static str {
+    const COLORS: [&str; 8] = ["#1a66d0", "#127a45", "#a33b12", "#6b3fa0", "#00707a", "#9c2a5b", "#5a6200", "#37536b"];
+    COLORS[name.bytes().fold(0usize, |sum, b| sum.wrapping_mul(31).wrapping_add(b.into())) % COLORS.len()]
 }
 
 /// Parses `#rrggbb`.
@@ -222,7 +403,9 @@ mod tests {
         assert_eq!(found, all.map(Some));
         assert_eq!(service("https://acme.slack.com/"), Some(Service::Slack));
         assert_eq!(service("https://mail.google.com/mail/u/1/"), Some(Service::Gmail));
-        assert_eq!(service("https://drive.google.com/"), None);
+        assert_eq!(service("https://acme.atlassian.net/wiki/spaces/X"), Some(Service::Confluence));
+        assert_eq!(service("https://acme.atlassian.net/browse/A-1"), Some(Service::Jira));
+        assert_eq!(service("https://photos.google.com/"), None);
         assert_eq!(service("https://notslack.com/"), None);
         assert_eq!(service("https://meet.google.com.evil.example/"), None);
         assert_eq!(service(""), None);
@@ -239,6 +422,61 @@ mod tests {
         for typed in ["", "  ", "acme.example.com", "a b", "-acme", "acme@evil.example/", "acme.atlassian.net.evil.example"] {
             assert_eq!(Service::Jira.app(typed), None, "{typed}");
         }
+    }
+
+    #[test]
+    fn every_service_is_sound() {
+        let apps: Vec<App> = Service::ALL.iter().map(|s| s.app("acme").unwrap()).collect();
+        assert_eq!(problems(&apps), Vec::<String>::new());
+        for (service, app) in Service::ALL.iter().zip(&apps) {
+            let url = Url::parse(&app.url).unwrap();
+            assert!(links::matches_any(&url, &app.hosts), "{service:?} doesn't own its first page");
+            assert!(rgb(&app.color).is_some(), "{service:?}");
+            assert_eq!(may_use_media(&apps, &url.origin().ascii_serialization()), app.media, "{service:?}");
+            // A link to a service opens in that service, whatever else there is.
+            assert_eq!(links::external(&app.url, &apps).map(|(i, _)| &apps[i].id), Some(&app.id));
+        }
+        let session = |s: Service| s.app("acme").unwrap().session;
+        assert_eq!(session(Service::Drive), session(Service::Gmail));
+        assert_eq!(session(Service::Confluence), session(Service::Jira));
+        assert_eq!(session(Service::Teams), session(Service::Outlook));
+    }
+
+    #[test]
+    fn microsoft_accounts_have_their_own_addresses() {
+        for service in [Service::Teams, Service::Outlook] {
+            let [work, personal] = [WORK, PERSONAL].map(|kind| service.app(kind).unwrap());
+            assert_ne!(work.url, personal.url);
+            assert_eq!((work.hosts, work.session), (personal.hosts, personal.session));
+        }
+    }
+
+    #[test]
+    fn websites() {
+        let app = website(" www.Example.com/start?x=1 ", "").unwrap();
+        assert_eq!((app.url.as_str(), app.name.as_str(), app.id.as_str()), ("https://www.example.com/start?x=1", "example.com", "site-example-com"));
+        assert_eq!(app.hosts, ["example.com", "*.example.com"]);
+        assert!(app.custom && !app.media);
+        assert_eq!(website("http://example.com", " Mine ").unwrap().url, "https://example.com/");
+        assert_eq!(website("https://10.0.0.5:8443/", "NAS").unwrap().hosts, ["10.0.0.5"]);
+        assert_eq!(problems(&[app, website("https://bücher.example", "").unwrap()]), Vec::<String>::new());
+        for bad in ["", "  ", "example", "ftp://example.com", "file:///etc/passwd", "javascript:alert(1)", "me@example.com", "https://a:b@example.com", "a b.com"] {
+            assert_eq!(website(bad, ""), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn older_settings_still_load() {
+        let old = r##"(id:"jira",name:"Jira",url:"https://acme.atlassian.net/jira",session:"atlassian",hosts:["acme.atlassian.net"],color:"#1868db")"##;
+        let app: App = ron::from_str(old).unwrap();
+        assert_eq!((app.unread, app.custom, app.notifications), (true, false, true));
+    }
+
+    #[test]
+    fn origins_cover_every_named_host() {
+        let teams = Service::Teams.app(WORK).unwrap();
+        assert_eq!(teams.origins(), ["https://teams.cloud.microsoft", "https://teams.live.com", "https://teams.microsoft.com"]);
+        assert_eq!(website("https://a.example:8443/x", "").unwrap().origins(), ["https://a.example", "https://a.example:8443"]);
     }
 
     #[test]

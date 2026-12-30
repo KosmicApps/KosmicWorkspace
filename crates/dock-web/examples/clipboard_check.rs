@@ -2,7 +2,6 @@
 //! and never touches the system clipboard: `Paste` events carry made-up contents and
 //! `Copied` events are only inspected. Exits with 1 if anything fails.
 
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -130,6 +129,7 @@ fn bmp(w: u32, h: u32) -> Vec<u8> {
 fn main() {
     let root = std::env::temp_dir().join(format!("dock-clipboard-check-{}", std::process::id()));
     let config = engine::Config {
+        dark: false,
         root_cache: root.clone(),
         extra_switches: engine::default_switches(&[], false),
         verbose: false,
@@ -145,7 +145,7 @@ fn main() {
     let page = root.join("page.html");
     std::fs::write(&page, PAGE).expect("write the page");
     let url = format!("file://{}", page.display());
-    let view = |p: &str| WebView::new(Options { url: &url, profile: Some(&root.join(p)), size: (400, 300), scale: 1.0, hidden: false, allow_media: Rc::new(|_| false), claim: Rc::new(|_| false) }).expect("a browser");
+    let view = |p: &str| WebView::new(Options { profile: Some(&root.join(p)), ..Options::new(&url) }).expect("a browser");
     let views = vec![view("profile-a"), view("profile-b")];
     let mut c = Check { views, console: Vec::new(), copied: Vec::new(), failures: 0 };
     c.until(|c| c.views.iter().all(WebView::is_created));

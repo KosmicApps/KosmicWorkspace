@@ -78,6 +78,7 @@ fn main() {
     let extra_switches = engine::default_switches(&user_switches, engine::is_wayland());
     tracing::info!("[spike] chromium switches: {}", extra_switches.join(" "));
     let config = engine::Config {
+        dark: false,
         root_cache: root.clone(),
         extra_switches,
         verbose: std::env::var_os("KOSMIC_WORKSPACE_CEF_VERBOSE").is_some(),
@@ -185,6 +186,7 @@ impl Spike {
 
     fn handle(&mut self, event: WebEvent) -> Task<cosmic::Action<Message>> {
         match event {
+            WebEvent::Badge(_) | WebEvent::Icon { .. } | WebEvent::Download(_) => {}
             WebEvent::TitleChanged(t) => {
                 self.log(format!("[title] {t}"));
                 self.title = t.clone();
@@ -314,6 +316,10 @@ impl Application for Spike {
                         // Grants everything, to see what sites ask for.
                         allow_media: Rc::new(|_| true),
                         claim: Rc::new(|_| false),
+                        popup: Rc::new(|_, _| false),
+                        save_as: Rc::new(|_| std::path::PathBuf::new()),
+                        icon: false,
+                        dark: false,
                     });
                     let ok = self.view.is_some();
                     self.log(format!("[spike] browser requested: {ok} (scale {scale})"));

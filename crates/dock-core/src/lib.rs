@@ -4,3 +4,5 @@ pub mod apps;
 pub mod links;
 pub mod profiles;
 pub mod shortcuts;
+pub mod downloads;
+pub mod unread;

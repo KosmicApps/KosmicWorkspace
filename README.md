@@ -4,19 +4,25 @@
   <p>Your web apps side by side in one window, for the COSMIC™ desktop.</p>
 </div>
 
-KosmicWorkspace keeps Slack, Gmail, Google Calendar, Meet, WhatsApp and Jira together in one native
-window, with an icon for each down the side. It's built in Rust with
+KosmicWorkspace keeps Slack, Gmail, WhatsApp, GitHub and any other website you use together in one
+native window, with an icon for each down the side. It's built in Rust with
 [libcosmic](https://github.com/pop-os/libcosmic), and shows pages with Chromium's engine through
 [CEF](https://github.com/chromiumembedded/cef).
 
+- **16 services, and any website:** Slack, Microsoft Teams, Discord, Telegram, WhatsApp, Gmail,
+  Google Calendar, Meet, Drive, Google Chat, Outlook, Jira, Confluence, GitHub, Linear and Notion.
+  Add any other website by its address, with a sign-in of its own.
+- **Unread counts** on each icon, for apps that say how much is unread.
 - **Profiles:** Work and Personal, for example, each with its own services and sign-ins.
 - **Links go where they belong:** a Jira ticket in a Slack message opens in Jira, in the same window.
   Everything else opens in your browser.
 - **Know when you're live:** the status bar shows which app is using your camera, microphone or screen.
 - **Calls and screen sharing** work through COSMIC's own picker.
+- **Light or dark** along with your desktop, for websites that follow it.
+- **Downloads** go to a folder you choose, and never replace a file that's there.
 - **Desktop notifications,** which you can turn off for each app.
 
-It's an early version. Notification counts, downloads and a right-click menu aren't there yet.
+It's an early version. Right-clicking inside a page doesn't open a menu yet.
 
 ## Install
 
@@ -55,7 +61,8 @@ just run
 
 KosmicWorkspace has no servers, accounts or tracking of its own. It connects to the services you
 add, and Chromium fetches its own component and safety updates from Google. Your sign-ins stay in
-`~/.local/share/kosmic-workspace`.
+`~/.local/share/kosmic-workspace`. Unread counts come from a page's title or the badge it sets,
+never from your messages.
 
 ## Credits and licence
 
@@ -64,5 +71,5 @@ blessing. It's free software under the [GNU General Public License v3.0](LICENSE
 have their own licences, which come with the packages.
 
 COSMIC is a trademark of System76. KosmicWorkspace is an independent project, and isn't affiliated
-with or endorsed by System76. Slack, Gmail, Google Calendar, Google Meet, WhatsApp and Jira are
-trademarks of their owners, who aren't involved either.
+with or endorsed by System76. The names and logos of the services are trademarks of their owners,
+who aren't involved either.

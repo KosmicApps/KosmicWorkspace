@@ -10,14 +10,16 @@ use cosmic::dbus_activation::{self, Details};
 use cosmic::iced::core::text::Wrapping;
 use cosmic::iced::keyboard::{self, Key, key::Named};
 use cosmic::iced::{self, Subscription, event, window};
-use cosmic::widget::{self, text_input};
+use cosmic::widget::{self, image, text_input};
 use cosmic::{Application, ApplicationExt, Element};
 use dock_core::apps::{self, App};
 use dock_core::links::{self, Route};
 use dock_core::shortcuts::{self, Action, Mods};
-use dock_web::{DialogKind, InputEvent, MediaUse, Navigation, Options, ShareKind, WebEvent, WebView, engine};
-use url::Url;
+use dock_core::unread::{self, Unread};
+use dock_web::{DialogKind, Download, DownloadState, InputEvent, MediaUse, Navigation, Options, ShareKind, WebEvent, WebView, engine};
 
+use crate::downloads::{self, Saving};
+use crate::icons;
 use crate::instance;
 use crate::settings::{self, Page};
 use crate::slack_links;
@@ -45,8 +47,13 @@ pub enum Message {
     /// CEF has work to do.
     Pump,
     Input(InputEvent),
+    /// For the window a page opened.
+    PopupInput(InputEvent),
+    PopupClose,
     /// The app at this position in `slots`.
     Activate(usize),
+    /// Bring the app at this place back to its first page.
+    GoHome(usize),
     /// The profile at this position in the settings.
     Profile(usize),
     ToggleSettings,
@@ -67,6 +74,8 @@ pub enum Message {
     DialogDone(bool),
     Share(Option<ShareKind>),
     NotificationClicked { app: String, id: String },
+    /// Show this downloaded file in the file manager.
+    ShowFile(PathBuf),
     DismissNotice,
     /// The notice with this number has been up long enough.
     NoticeOver(u32),
@@ -94,10 +103,22 @@ pub struct Slot {
     pub media: MediaUse,
     /// A screen-share request waiting for an answer.
     pub share: Option<String>,
+    /// A small window its page opened, such as a sign-in.
+    pub popup: Option<WebView>,
+    /// What the page and its window use, which `media` puts together.
+    page_media: MediaUse,
+    popup_media: MediaUse,
+    address: String,
+    /// What's unread, by the page's title and by the badge it set.
+    title: Unread,
+    badge: Unread,
+    /// The website's own icon, and how wide the one from this page is.
+    pub icon: Option<image::Handle>,
+    icon_width: u32,
 }
 
 impl Slot {
-    fn new(app: App, profile: String) -> Self {
+    pub fn new(app: App, profile: String) -> Self {
         Self {
             app,
             profile,
@@ -107,19 +128,48 @@ impl Slot {
             ready: false,
             media: MediaUse::default(),
             share: None,
+            popup: None,
+            page_media: MediaUse::default(),
+            popup_media: MediaUse::default(),
+            address: String::new(),
+            title: Unread::None,
+            badge: Unread::None,
+            icon: None,
+            icon_width: 0,
         }
+    }
+
+    /// What to show on its icon.
+    pub fn unread(&self) -> Unread {
+        match (self.app.unread, self.badge.any()) {
+            (false, _) => Unread::None,
+            (true, true) => self.badge,
+            (true, false) => self.title,
+        }
+    }
+
+    /// The page to talk to: its window if there is one, or else the page itself.
+    pub fn front(&self) -> Option<&WebView> {
+        self.popup.as_ref().or(self.view.as_ref())
+    }
+
+    fn media_changed(&mut self) {
+        let (a, b) = (self.page_media, self.popup_media);
+        self.media = MediaUse { camera: a.camera || b.camera, mic: a.mic || b.mic, screen: a.screen || b.screen };
     }
 
     /// Lets the page use the camera, microphone and screen, or not, as the app is set.
     fn allow(&self) {
-        if let (Some(view), Ok(url)) = (&self.view, Url::parse(&self.app.url)) {
-            view.allow_site(&url.origin().ascii_serialization(), self.app.media);
+        for origin in self.app.origins() {
+            if let Some(view) = &self.view {
+                view.allow_site(&origin, self.app.media);
+            }
         }
     }
 
     /// Waiting for the user to answer something.
     pub fn is_asking(&self) -> bool {
-        self.share.is_some() || self.view.as_ref().is_some_and(WebView::has_dialog)
+        self.share.is_some() || self.front().is_some_and(WebView::has_dialog)
     }
 }
 
@@ -134,6 +184,9 @@ pub struct Dock {
     pub settings: Option<Page>,
     /// Every app and its profile, for the pages' permission checks.
     allowed: Rc<RefCell<Vec<(String, App)>>>,
+    pub saving: Rc<RefCell<Saving>>,
+    /// Whether the desktop is dark, as pages were last told.
+    dark: bool,
     /// Whether keys go to the page rather than the app's own fields.
     page_focused: bool,
     window_focused: bool,
@@ -193,11 +246,23 @@ impl Dock {
         self.core.window.is_maximized
     }
 
-    /// Tells the active page whether it has the keyboard.
+    /// Tells the active page, or the window it opened, whether it has the keyboard.
     fn sync_focus(&self) {
-        if let Some(v) = self.view() {
-            v.input(InputEvent::Focus(self.window_focused && self.page_has_keyboard()));
+        let Some(slot) = self.current() else { return };
+        let focused = self.window_focused && self.page_has_keyboard();
+        if let (Some(v), true) = (&slot.view, slot.popup.is_some()) {
+            v.input(InputEvent::Focus(false));
         }
+        if let Some(v) = slot.front() {
+            v.input(InputEvent::Focus(focused));
+        }
+    }
+
+    /// The profiles other than the one in front with something unread, by name.
+    pub fn unread_elsewhere(&self) -> Vec<&str> {
+        let unread = |id: &str| self.slots.iter().any(|s| s.profile == id && s.unread().any());
+        let others = self.store.profiles.iter().filter(|p| p.id != self.store.state.profile);
+        others.filter(|p| unread(&p.id)).map(|p| p.name.as_str()).collect()
     }
 
     fn pump(&mut self) -> Task {
@@ -208,6 +273,7 @@ impl Dock {
             self.set_up(i);
             let events = self.slots[i].view.as_ref().map(WebView::take_events).unwrap_or_default();
             tasks.extend(events.into_iter().map(|e| self.handle(i, e)));
+            tasks.push(self.pump_popup(i));
         }
         let asking = self.is_asking();
         if asking != self.was_asking {
@@ -219,6 +285,63 @@ impl Dock {
         Task::batch(tasks)
     }
 
+    /// Follows the window that the page at `i` opened, if any.
+    fn pump_popup(&mut self, i: usize) -> Task {
+        if let Some(popup) = self.slots[i].view.as_ref().and_then(WebView::take_popup) {
+            popup.set_hidden(Some(i) != self.active || self.settings.is_some());
+            self.slots[i].popup = Some(popup);
+            if Some(i) == self.active {
+                self.close_find();
+            }
+        }
+        let Some(popup) = &self.slots[i].popup else { return Task::none() };
+        let mut tasks = Vec::new();
+        let mut done = popup.is_closed();
+        for event in popup.take_events() {
+            let slot = &mut self.slots[i];
+            let Some(popup) = &slot.popup else { break };
+            match event {
+                WebEvent::OpenRequested { url, user_gesture } => {
+                    let allowed = self.allowed.borrow();
+                    let route = links::popup(&url, &slot.app, profile_apps(&allowed, &slot.profile), user_gesture);
+                    drop(allowed);
+                    match route {
+                        Route::InPlace(url) => popup.load_url(&url),
+                        route => tasks.push(self.follow(i, route)),
+                    }
+                }
+                WebEvent::MediaAccess(used) => {
+                    slot.popup_media = used;
+                    slot.media_changed();
+                }
+                WebEvent::ShareRequested { id } => popup.share_chosen(&id, None),
+                WebEvent::Download(d) => {
+                    // A window that was only opened to start a download.
+                    done |= d.state != DownloadState::Running && matches!(popup.address().as_str(), "" | "about:blank");
+                    tasks.push(self.downloaded(d));
+                }
+                WebEvent::Copied(data) => tasks.push(iced::clipboard::write_data(data)),
+                WebEvent::Console(line) => tracing::debug!("[console] {} (window): {line}", slot.app.name),
+                _ => {}
+            }
+        }
+        if done {
+            self.close_popup(i);
+        }
+        Task::batch(tasks)
+    }
+
+    fn close_popup(&mut self, i: usize) {
+        let slot = &mut self.slots[i];
+        slot.popup = None;
+        slot.popup_media = MediaUse::default();
+        slot.media_changed();
+        if Some(i) == self.active {
+            self.page_focused = true;
+            self.sync_focus();
+        }
+    }
+
     /// Opens browsers one at a time, the active app's first.
     fn open_views(&mut self) {
         let (Some(size), Some(_), true) = (self.page_size, self.os_scale, engine::is_ready()) else { return };
@@ -228,11 +351,12 @@ impl Dock {
         let waiting = |i: &usize| self.slots[*i].wanted && self.slots[*i].view.is_none();
         let Some(i) = self.active.into_iter().chain(0..self.slots.len()).find(waiting) else { return };
         let scale = self.scale();
-        let (allowed, claims) = (self.allowed.clone(), self.allowed.clone());
+        let (allowed, claims, windows) = (self.allowed.clone(), self.allowed.clone(), self.allowed.clone());
+        let saving = self.saving.clone();
         let slot = &mut self.slots[i];
         let folder = store::session_folder(&self.root, &slot.app.session);
         let profile = slot.profile.clone();
-        let id = slot.app.id.clone();
+        let (id, opener) = (slot.app.id.clone(), slot.app.id.clone());
         let link = slot.link.take();
         slot.view = WebView::new(Options {
             url: link.as_deref().unwrap_or(&slot.app.url),
@@ -245,6 +369,14 @@ impl Dock {
                 apps::may_use_media(allowed.iter().filter(|(p, _)| *p == profile).map(|(_, a)| a), origin)
             }),
             claim: Rc::new(move |n| navigation(&claims.borrow(), &id, n).is_some()),
+            popup: Rc::new(move |url, clicked| {
+                let all = windows.borrow();
+                let found = all.iter().find(|(_, a)| a.id == opener);
+                found.is_some_and(|(profile, app)| links::window(url, app, profile_apps(&all, profile), clicked))
+            }),
+            save_as: Rc::new(move |name| saving.borrow_mut().save_as(name)),
+            icon: apps::service(&slot.app.url).is_none(),
+            dark: self.dark,
         });
         if slot.view.is_none() {
             // Not again on every pump.
@@ -280,8 +412,22 @@ impl Dock {
         let slot = &mut self.slots[i];
         let name = &slot.app.name;
         match event {
-            WebEvent::TitleChanged(_) => {}
-            WebEvent::AddressChanged(_) => {}
+            WebEvent::TitleChanged(title) => {
+                if let Some(now) = unread::from_title(apps::service(&slot.app.url), &title, &slot.address) {
+                    slot.title = now;
+                }
+            }
+            WebEvent::Badge(badge) => slot.badge = unread::from_badge(&badge),
+            WebEvent::AddressChanged(address) => slot.address = address,
+            WebEvent::Icon { png, width } => {
+                if width > slot.icon_width
+                    && let Some(icon) = icons::decode(&png)
+                {
+                    (slot.icon, slot.icon_width) = (Some(icon), width);
+                    icons::save(&self.root, &slot.app.id, &png);
+                }
+            }
+            WebEvent::Download(d) => return self.downloaded(d),
             // Chromium keeps zoom per site, so moving to another site resets it.
             WebEvent::LoadingChanged(_) => self.apply_zoom(i),
             WebEvent::OpenRequested { url, user_gesture } => {
@@ -306,7 +452,10 @@ impl Dock {
                 });
             }
             WebEvent::PermissionGranted { origin, what } => tracing::info!("[permission] {name}: {origin} {what}"),
-            WebEvent::MediaAccess(used) => slot.media = used,
+            WebEvent::MediaAccess(used) => {
+                slot.page_media = used;
+                slot.media_changed();
+            }
             WebEvent::ShareRequested { id } => {
                 // A newer request replaces an unanswered one, which is cancelled.
                 let refused = if slot.app.media { slot.share.replace(id) } else { Some(id) };
@@ -318,6 +467,31 @@ impl Dock {
             WebEvent::Console(line) => tracing::debug!("[console] {name}: {line}"),
         }
         Task::none()
+    }
+
+    fn downloaded(&mut self, d: Download) -> Task {
+        if d.state == DownloadState::Running {
+            return Task::none();
+        }
+        let elsewhere = self.saving.borrow_mut().finished(&d.path);
+        let name = d.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match d.state {
+            DownloadState::Done => {
+                let folder = d.path.parent().map(downloads::describe).unwrap_or_default();
+                let told = match elsewhere {
+                    Some(missing) => format!("{} wasn't there, so it's in {folder}.", downloads::describe(&missing)),
+                    None => format!("It's in {folder}."),
+                };
+                if !self.store.notifications {
+                    return self.show_notice(format!("Downloaded {name}. {told}"));
+                }
+                Task::perform(show_notification(format!("Downloaded {name}"), told), move |clicked| {
+                    if clicked { Message::ShowFile(d.path.clone()) } else { Message::Nothing }.into()
+                })
+            }
+            DownloadState::Failed => self.show_notice(format!("{name} couldn't be downloaded.")),
+            DownloadState::Cancelled | DownloadState::Running => Task::none(),
+        }
     }
 
     /// Does what was decided about a link in the app at `i`.
@@ -358,7 +532,7 @@ impl Dock {
         self.was_asking = asking;
         self.sync_focus();
         self.answer.clear();
-        match self.view().and_then(WebView::dialog).map(|d| d.kind) {
+        match self.current().and_then(Slot::front).and_then(WebView::dialog).map(|d| d.kind) {
             Some(DialogKind::Prompt(default)) => {
                 self.answer = default;
                 let id = self.answer_id.clone();
@@ -371,7 +545,7 @@ impl Dock {
     /// Puts the current page in the background.
     fn hide_page(&mut self) {
         self.close_find();
-        if let Some(old) = self.view() {
+        for old in self.current().into_iter().flat_map(|s| [&s.view, &s.popup]).flatten() {
             old.input(InputEvent::Focus(false));
             old.set_hidden(true);
         }
@@ -387,6 +561,11 @@ impl Dock {
                 view.input(InputEvent::Resized { width, height });
             }
             view.set_hidden(false);
+        }
+        if self.settings.is_none()
+            && let Some(popup) = self.current().and_then(|s| s.popup.as_ref())
+        {
+            popup.set_hidden(false);
         }
         self.page_focused = true;
         self.sync_focus();
@@ -404,6 +583,33 @@ impl Dock {
         self.settings = None;
         self.set_active(i);
         self.show_page()
+    }
+
+    /// Shows the app at `i` at the page it starts with.
+    fn go_home(&mut self, i: usize) -> Task {
+        let shown = self.activate(i);
+        // A page that's waiting for an answer, or on a call, stays.
+        if let Some(slot) = self.slots.get_mut(i)
+            && !slot.is_asking()
+            && !slot.media.any()
+        {
+            slot.link = None;
+            if slot.popup.is_some() {
+                self.close_popup(i);
+            }
+            if let Some(view) = &self.slots[i].view {
+                view.load_url(&self.slots[i].app.url);
+            }
+        }
+        shown
+    }
+
+    /// Passes a change between light and dark on to the pages.
+    fn sync_dark(&mut self) {
+        let dark = cosmic::theme::is_dark();
+        if std::mem::replace(&mut self.dark, dark) != dark {
+            self.slots.iter().flat_map(|s| [&s.view, &s.popup]).flatten().for_each(|v| v.set_dark(dark));
+        }
     }
 
     /// Makes the app at `i` and its profile the current ones, without showing it.
@@ -463,12 +669,16 @@ impl Dock {
                     Some(i) => Slot { app: app.clone(), ..old.swap_remove(i) },
                     None => {
                         let mut slot = Slot::new(app.clone(), profile.id.clone());
+                        slot.icon = icons::load(&self.root, &app.id);
                         slot.wanted = profile.id == self.store.state.profile && !app.on_demand;
                         slot
                     }
                 };
                 self.slots.push(slot);
             }
+        }
+        for gone in old {
+            icons::remove(&self.root, &gone.app.id);
         }
         *self.allowed.borrow_mut() = self.slots.iter().map(|s| (s.profile.clone(), s.app.clone())).collect();
 
@@ -543,14 +753,10 @@ impl Dock {
             _ if self.settings.is_some() => {}
             // The page is frozen until its question is answered.
             _ if self.is_asking() => {}
+            // So is it while a window it opened is in front.
+            _ if self.current().is_some_and(|s| s.popup.is_some()) => {}
             Action::Reload => self.view().into_iter().for_each(WebView::reload),
-            Action::Home => {
-                if let Some(slot) = self.current()
-                    && let Some(v) = &slot.view
-                {
-                    v.load_url(&slot.app.url);
-                }
-            }
+            Action::Home => return self.active.map_or_else(Task::none, |i| self.go_home(i)),
             Action::ZoomIn => self.zoom(|z| z + 0.5),
             Action::ZoomOut => self.zoom(|z| z - 0.5),
             Action::ZoomReset => self.zoom(|_| 0.0),
@@ -587,7 +793,7 @@ impl Dock {
 
     fn answer_dialog(&mut self, ok: bool) {
         let answer = std::mem::take(&mut self.answer);
-        if let Some(v) = self.view() {
+        if let Some(v) = self.current().and_then(Slot::front) {
             let prompt = v.dialog().is_some_and(|d| matches!(d.kind, DialogKind::Prompt(_)));
             v.answer_dialog(ok, (ok && prompt).then_some(answer.as_str()));
         }
@@ -645,7 +851,12 @@ impl Dock {
     pub fn describe(&self) -> String {
         let v = self.view();
         format!(
-            "profile={} active={:?} settings={} title={:?} media={:?} size={:?} keyboard={} find={:?}/{:?} dialog={:?} notice={:?} asking={:?} loaded={:?}",
+            "unread={:?} elsewhere={:?} popup={:?} order={:?} saving={:?} profile={} active={:?} settings={} title={:?} media={:?} size={:?} keyboard={} find={:?}/{:?} dialog={:?} notice={:?} asking={:?} loaded={:?}",
+            self.slots.iter().filter(|s| s.unread().any()).map(|s| (&s.app.id, s.unread())).collect::<Vec<_>>(),
+            self.unread_elsewhere(),
+            self.current().and_then(|s| s.popup.as_ref()).map(|p| (p.address(), p.size())),
+            self.sidebar().map(|(_, s)| (&s.app.id, s.icon.is_some())).collect::<Vec<_>>(),
+            self.saving.borrow().names(),
             self.store.state.profile,
             self.current().map(|s| &s.app.id),
             self.settings.is_some(),
@@ -703,6 +914,7 @@ impl Application for Dock {
     fn init(core: Core, flags: Flags) -> (Self, Task) {
         let Flags { root, store, link } = flags;
         let maximized = store.state.maximized;
+        let saving = Rc::new(RefCell::new(Saving::new(store.downloads.clone())));
         let mut dock = Self {
             core,
             root,
@@ -713,6 +925,8 @@ impl Application for Dock {
             active: None,
             settings: None,
             allowed: Rc::default(),
+            saving,
+            dark: cosmic::theme::is_dark(),
             page_focused: true,
             window_focused: true,
             os_scale: None,
@@ -765,7 +979,10 @@ impl Application for Dock {
 
     fn update(&mut self, message: Message) -> Task {
         match message {
-            Message::Pump => return self.pump(),
+            Message::Pump => {
+                self.sync_dark();
+                return self.pump();
+            }
             Message::Input(InputEvent::Focus(clicked)) => {
                 // A click outside the page only takes the keyboard if a field can use it.
                 self.page_focused = clicked || self.find.is_none();
@@ -779,7 +996,22 @@ impl Application for Dock {
                     v.input(event);
                 }
             }
+            Message::PopupInput(event) => {
+                // Its size is fixed, and clicking beside it changes nothing.
+                if let Some(popup) = self.current().and_then(|s| s.popup.as_ref())
+                    && !matches!(event, InputEvent::Resized { .. } | InputEvent::Focus(_))
+                {
+                    popup.input(event);
+                }
+            }
+            Message::PopupClose => {
+                if let Some(i) = self.active {
+                    self.close_popup(i);
+                }
+            }
+            Message::ShowFile(path) => return Task::perform(downloads::show(path), |()| Message::Nothing.into()),
             Message::Activate(i) => return self.activate(i),
+            Message::GoHome(i) => return self.go_home(i),
             Message::Profile(i) => {
                 if let Some(id) = self.store.profiles.get(i).map(|p| p.id.clone()) {
                     return self.switch_profile(&id);
@@ -821,7 +1053,7 @@ impl Application for Dock {
             Message::OsScale(scale) => {
                 self.os_scale = Some(scale);
                 let scale = self.scale();
-                for v in self.slots.iter().filter_map(|s| s.view.as_ref()) {
+                for v in self.slots.iter().flat_map(|s| [&s.view, &s.popup]).flatten() {
                     v.set_scale(scale);
                 }
             }

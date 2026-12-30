@@ -1,11 +1,15 @@
 //! What the window looks like.
 
 use cosmic::cosmic_theme::Density;
+use cosmic::iced::keyboard::key::Named;
+use cosmic::iced::keyboard::Key;
 use cosmic::iced::widget::{opaque, stack};
 use cosmic::iced::{Alignment, Background, Border, Color, Length, mouse};
-use cosmic::widget::{self, button, container, dropdown, icon, text, text_input, tooltip};
+use cosmic::widget::menu::key_bind::{KeyBind, Modifier};
+use cosmic::widget::{self, button, container, dropdown, icon, menu, text, text_input, tooltip};
 use cosmic::{Element, theme};
 use dock_core::apps::{self, App, Service};
+use dock_core::unread::Unread;
 use dock_web::{DialogKind, PageDialog, ShareKind, WebView, widget::web_view};
 use url::Url;
 
@@ -16,6 +20,8 @@ const SIDEBAR: f32 = 64.0;
 /// Space to the right of the page, on top of the 8 px COSMIC adds itself.
 const GAP: u16 = 8;
 const TILE: f32 = 32.0;
+/// Room for an icon with its unread count over the corner.
+const ICON_BOX: f32 = 44.0;
 /// Longest dialog text shown, so its buttons stay on screen.
 const MESSAGE_LIMIT: usize = 600;
 
@@ -51,10 +57,21 @@ fn status_bar(dock: &Dock) -> Element<'_, Message> {
         .spacing(4)
         .align_y(Alignment::Center)
         .push((names.len() > 1).then(|| dropdown(names, profile, Message::Profile)));
+    let elsewhere = dock.unread_elsewhere();
+    if !elsewhere.is_empty() {
+        let dot = container(filled(10.0, 10.0, 5.0, |t| t.cosmic().accent_color().into())).padding([4, 6]);
+        bar = bar.push(tooltip(dot, text::body(format!("Unread in {}", elsewhere.join(", "))), tooltip::Position::Top));
+    }
     for (i, slot) in dock.slots.iter().enumerate().filter(|(_, s)| s.media.camera || s.media.mic) {
         bar = bar.push(media_indicator(i, slot, dock.full_name(slot)));
     }
+    let saving = dock.saving.borrow().names();
     let bar = bar
+        .push(match saving.as_slice() {
+            [] => None,
+            [one] => Some(format!("Downloading {}", shortened(one, 40))),
+            all => Some(format!("Downloading {} files", all.len())),
+        }.map(|t| container(text::body(t)).padding([0, 10])))
         .push(widget::space::horizontal())
         .push(tooltip(cog, text::body("Settings"), tooltip::Position::Top));
     container(bar)
@@ -97,18 +114,34 @@ fn bar_height(maximized: bool) -> u16 {
     if maximized { height } else { height - 1 }
 }
 
+/// What's in an icon's right-click menu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GoHome(usize);
+
+impl menu::Action for GoHome {
+    type Message = Message;
+
+    fn message(&self) -> Message {
+        Message::GoHome(self.0)
+    }
+}
+
 /// `n` is its place in the sidebar and `i` in `slots`.
 fn app_button(n: usize, i: usize, slot: &Slot, active: bool) -> Element<'_, Message> {
     // Faded until it's loaded.
     let alpha = if slot.view.is_some() { 1.0 } else { 0.5 };
-    // The corner is where badges go. For now it says an app is waiting for an answer.
+    // Waiting for an answer.
     let dot = (!active && slot.is_asking()).then(|| {
         container(filled(10.0, 10.0, 5.0, |t| t.cosmic().accent_color().into()))
             .align_x(Alignment::End)
-            .width(TILE)
+            .align_y(Alignment::End)
+            .width(ICON_BOX)
+            .height(ICON_BOX)
     });
-    let button = button::custom(stack![tile(&slot.app, alpha)].push(dot))
-        .padding(8)
+    let icon = container(tile(&slot.app, slot.icon.as_ref(), alpha)).center(ICON_BOX);
+    let pill = unread_pill(slot.unread()).map(|pill| container(pill).align_x(Alignment::End).width(ICON_BOX).height(ICON_BOX));
+    let button = button::custom(stack![icon].push(pill).push(dot))
+        .padding(2)
         .class(theme::Button::Icon)
         .selected(active)
         .on_press(Message::Activate(i));
@@ -117,22 +150,65 @@ fn app_button(n: usize, i: usize, slot: &Slot, active: bool) -> Element<'_, Mess
     } else {
         widget::space::horizontal().width(4.0).into()
     };
-    let tip = if n < 9 { format!("{} (Ctrl+{})", slot.app.name, n + 1) } else { slot.app.name.clone() };
+    let mut tip = if n < 9 { format!("{} (Ctrl+{})", slot.app.name, n + 1) } else { slot.app.name.clone() };
+    match slot.unread() {
+        Unread::None => {}
+        Unread::Some => tip.push_str(", unread"),
+        Unread::Count(n) => tip.push_str(&format!(", {n} unread")),
+    }
+    // During a call it would hang up.
+    let label = "Go to home page";
+    let home = if slot.media.any() { menu::Item::ButtonDisabled(label, None, GoHome(i)) } else { menu::Item::Button(label, None, GoHome(i)) };
+    let keys = active.then(|| (KeyBind { modifiers: vec![Modifier::Alt], key: Key::Named(Named::Home) }, GoHome(i)));
+    let button = tooltip(button, text::body(tip), tooltip::Position::Right);
+    let button = widget::context_menu(button, Some(menu::items(&keys.into_iter().collect(), vec![home])));
     widget::row::with_capacity(3)
         .width(SIDEBAR)
         .align_y(Alignment::Center)
         .push(marker)
-        .push(container(tooltip(button, text::body(tip), tooltip::Position::Right)).center_x(Length::Fill))
+        .push(container(button).center_x(Length::Fill))
         .push(widget::space::horizontal().width(4.0))
         .into()
 }
 
-/// An app's icon.
-pub fn tile<'a>(app: &App, alpha: f32) -> Element<'a, Message> {
-    match apps::service(&app.url) {
-        Some(service) => service_icon(service, alpha),
-        None => letter_tile(app, alpha),
+/// How much is unread, or a dot if there's no telling. The ring keeps it apart from the icon.
+fn unread_pill<'a>(unread: Unread) -> Option<Element<'a, Message>> {
+    let ring = |theme: &cosmic::Theme, radius: f32| Border {
+        color: theme.cosmic().background(false).base.into(),
+        width: 2.0,
+        radius: radius.into(),
+    };
+    let style = move |radius: f32| {
+        theme::Container::custom(move |theme| container::Style {
+            background: Some(Background::Color(theme.cosmic().accent_color().into())),
+            text_color: Some(theme.cosmic().on_accent_color().into()),
+            border: ring(theme, radius),
+            ..Default::default()
+        })
+    };
+    let pill: Element<'_, Message> = match unread {
+        Unread::None => return None,
+        Unread::Some => container(widget::space::horizontal()).width(14).height(14).class(style(7.0)).into(),
+        Unread::Count(_) => {
+            let label = text::body(unread.label()).size(11).line_height(cosmic::iced::core::text::LineHeight::Absolute(14.0.into()));
+            // Round for one digit, and wider for more.
+            container(container(label).padding([0, 3])).center_y(20).padding([0, 3]).class(style(10.0)).into()
+        }
+    };
+    Some(pill)
+}
+
+/// An app's icon: the service's own, or the website's (`own`) if it has been seen.
+pub fn tile<'a>(app: &App, own: Option<&widget::image::Handle>, alpha: f32) -> Element<'a, Message> {
+    match (apps::service(&app.url), own) {
+        (Some(service), _) => service_icon(service, alpha),
+        (None, Some(icon)) => widget::image(icon.clone()).width(TILE).height(TILE).border_radius([6.0; 4]).opacity(alpha).into(),
+        (None, None) => letter_tile(app, alpha),
     }
+}
+
+fn shortened(text: &str, most: usize) -> String {
+    if text.chars().count() <= most { text.into() } else { text.chars().take(most - 1).chain(['…']).collect() }
 }
 
 /// The service's own logo, in its own colours. Sources are in `icons/README.md`.
@@ -144,6 +220,18 @@ pub fn service_icon<'a>(service: Service, alpha: f32) -> Element<'a, Message> {
         Service::WhatsApp => include_bytes!("../icons/whatsapp.svg"),
         Service::Meet => include_bytes!("../icons/meet.svg"),
         Service::Jira => include_bytes!("../icons/jira.svg"),
+        Service::Teams => include_bytes!("../icons/teams.svg"),
+        Service::Discord => include_bytes!("../icons/discord.svg"),
+        Service::Telegram => include_bytes!("../icons/telegram.svg"),
+        Service::Drive => include_bytes!("../icons/drive.svg"),
+        Service::GoogleChat => include_bytes!("../icons/google-chat.svg"),
+        Service::Outlook => include_bytes!("../icons/outlook.svg"),
+        Service::Confluence => include_bytes!("../icons/confluence.svg"),
+        // GitHub has one for each background.
+        Service::GitHub if theme::active().cosmic().is_dark => include_bytes!("../icons/github-dark.svg"),
+        Service::GitHub => include_bytes!("../icons/github.svg"),
+        Service::Linear => include_bytes!("../icons/linear.svg"),
+        Service::Notion => include_bytes!("../icons/notion.svg"),
     };
     widget::svg(widget::svg::Handle::from_memory(svg)).width(TILE).height(TILE).opacity(alpha).into()
 }
@@ -212,7 +300,7 @@ fn page<'a>(dock: &'a Dock, slot: &'a Slot) -> Element<'a, Message> {
     let question = if slot.share.is_some() {
         Some(share_dialog(&slot.app.name))
     } else {
-        view.and_then(WebView::dialog).map(|d| page_dialog(d, &dock.answer, dock.answer_id.clone()))
+        slot.front().and_then(WebView::dialog).map(|d| page_dialog(d, &dock.answer, dock.answer_id.clone()))
     };
     let question = question.map(|dialog| {
         opaque(
@@ -226,11 +314,41 @@ fn page<'a>(dock: &'a Dock, slot: &'a Slot) -> Element<'a, Message> {
         .push(loading)
         .push(web)
         .push(dock.find.as_ref().map(|text| find_bar(dock, text)))
+        .push(slot.popup.as_ref().map(|popup| popup_window(dock, popup, radius)))
         .push(dock.notice.as_ref().map(|n| notice(n)))
         .push(question)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+/// A window the page opened, over the page. Its address is there because people type
+/// passwords in these.
+fn popup_window<'a>(dock: &'a Dock, popup: &'a WebView, radius: f32) -> Element<'a, Message> {
+    let host = Url::parse(&popup.address()).ok().and_then(|u| {
+        let host = u.host_str()?.to_string();
+        Some(if u.scheme() == "https" { host } else { format!("{host} (not secure)") })
+    });
+    let (width, height) = popup.size();
+    let bar = widget::row::with_capacity(2)
+        .align_y(Alignment::Center)
+        .push(container(text::heading(host.unwrap_or_else(|| "Opening…".into()))).padding([0, 8]).width(Length::Fill))
+        .push(button::icon(icon::from_name("window-close-symbolic")).on_press(Message::PopupClose));
+    let web = web_view(Some(popup.surface()), popup.cursor(), popup.ime_caret(), Message::PopupInput)
+        .radius(radius)
+        .focused(dock.page_has_keyboard())
+        .reserve_keys(is_shortcut);
+    let window = widget::column::with_capacity(2)
+        .spacing(8)
+        .width(width as f32)
+        .push(bar)
+        .push(container(web).width(width as f32).height(height as f32));
+    let window = opaque(container(window).padding(8).class(theme::Container::Dialog(false)));
+    opaque(
+        container(widget::scrollable(window))
+            .center(Length::Fill)
+            .class(rounded(radius, |_| Color::from_rgba(0.0, 0.0, 0.0, 0.5))),
+    )
 }
 
 pub fn rounded<'a>(radius: f32, color: fn(&cosmic::Theme) -> Color) -> theme::Container<'a> {
@@ -319,4 +437,61 @@ fn page_dialog<'a>(dialog: PageDialog, answer: &'a str, answer_id: widget::Id) -
         }
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use cosmic::iced::advanced::clipboard;
+    use cosmic::iced::advanced::renderer::Headless;
+    use cosmic::iced::{Event, Point, Size};
+    use cosmic::iced::runtime::user_interface::{Cache, UserInterface};
+
+    use super::*;
+
+    /// Right-clicks an icon, then clicks at `then`, and returns what that asks for.
+    fn right_click(slot: &Slot, then: Point) -> Vec<Message> {
+        let new = cosmic::Renderer::new(cosmic::font::default(), 14.0.into(), Some("tiny-skia"));
+        let mut renderer = cosmic::iced::futures::executor::block_on(new).expect("a software renderer");
+        let mut messages = Vec::new();
+        let mut cache = Cache::new();
+        let icon = Point::new(32.0, 20.0);
+        for (at, button) in [(icon, mouse::Button::Right), (then, mouse::Button::Left)] {
+            for event in [
+                Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                Event::Mouse(mouse::Event::ButtonPressed(button)),
+                Event::Mouse(mouse::Event::ButtonReleased(button)),
+                Event::Window(cosmic::iced::window::Event::RedrawRequested(std::time::Instant::now())),
+            ] {
+                let size = Size::new(600.0, 400.0);
+                let mut ui = UserInterface::build(app_button(0, 3, slot, true), size, cache, &mut renderer);
+                let cursor = mouse::Cursor::Available(at);
+                let _ = ui.update(&[event], cursor, &mut renderer, &mut clipboard::Null, &mut messages);
+                cache = ui.into_cache();
+            }
+            let mut ui = UserInterface::build(app_button(0, 3, slot, true), Size::new(600.0, 400.0), cache, &mut renderer);
+            let style = cosmic::iced::advanced::renderer::Style::default();
+            let redraw = Event::Window(cosmic::iced::window::Event::RedrawRequested(std::time::Instant::now()));
+            let _ = ui.update(&[redraw], mouse::Cursor::Available(at), &mut renderer, &mut clipboard::Null, &mut messages);
+            ui.draw(&mut renderer, &theme::active(), &style, mouse::Cursor::Available(at));
+            cache = ui.into_cache();
+            if let Ok(to) = std::env::var("MENU_SHOT") {
+                let rgba = renderer.screenshot(Size::new(600, 400), 1.0, Color::BLACK);
+                let mut ppm = b"P6 600 400 255\n".to_vec();
+                ppm.extend(rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+                std::fs::write(format!("{to}-{button:?}-{}.ppm", slot.media.mic), ppm).unwrap();
+            }
+        }
+        messages
+    }
+
+    #[test]
+    fn right_clicking_an_icon_offers_the_home_page() {
+        let mut slot = Slot::new(Service::Drive.app("").unwrap(), "work".into());
+        let item = Point::new(100.0, 45.0);
+        let asked = right_click(&slot, item);
+        assert!(matches!(asked.as_slice(), [Message::GoHome(3)]), "{asked:?}");
+        assert!(right_click(&slot, Point::new(500.0, 350.0)).is_empty(), "clicking elsewhere closes it");
+        slot.media.mic = true;
+        assert!(right_click(&slot, item).is_empty(), "not during a call");
+    }
 }

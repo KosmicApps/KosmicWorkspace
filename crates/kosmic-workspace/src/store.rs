@@ -1,7 +1,8 @@
 //! Settings and saved state, both through `cosmic-config`.
 //!
 //! Settings are in `~/.config/cosmic/com.kosmicapps.Workspace/v1/`: `profiles` lists
-//! the profiles and their web apps, `autostart` and `notifications` are `true` or `false`.
+//! the profiles and their web apps, `autostart` and `notifications` are `true` or `false`, and
+//! `downloads` is a folder, if it isn't the usual one.
 //! The settings page changes them; edits by hand apply at the next start. `apps` is the list
 //! from before profiles: it's read once, to make the first one, and then left alone.
 
@@ -60,6 +61,8 @@ pub struct Store {
     pub autostart: bool,
     /// Whether any app may show desktop notifications.
     pub notifications: bool,
+    /// Where downloads go, if not the usual folder.
+    pub downloads: Option<PathBuf>,
     pub state: State,
     /// What's wrong with the settings, to show the user. They aren't written until it's
     /// fixed, so nothing in the file is lost.
@@ -108,6 +111,8 @@ impl Store {
         let settings = settings.ok();
         let flag = |key, default| settings.as_ref().and_then(|c| c.get(key).ok()).unwrap_or(default);
         let (autostart, notifications) = (flag("autostart", false), flag("notifications", true));
+        let folder: Option<PathBuf> = settings.as_ref().and_then(|c| c.get("downloads").ok()).unwrap_or_default();
+        let downloads = folder.filter(|f| f.is_absolute());
         sync_autostart(autostart, false);
 
         let state_file = Config::new_state(APP_ID, VERSION).ok();
@@ -119,7 +124,7 @@ impl Store {
         if !state.active.is_empty() {
             state.fronts.entry(profiles[0].id.clone()).or_insert(std::mem::take(&mut state.active));
         }
-        let store = Self { profiles, autostart, notifications, state, problem, saved, settings, state_file };
+        let store = Self { profiles, autostart, notifications, downloads, state, problem, saved, settings, state_file };
         if new {
             store.save_profiles();
         }
@@ -155,6 +160,11 @@ impl Store {
     pub fn set_notifications(&mut self, on: bool) {
         self.notifications = on;
         self.set("notifications", on);
+    }
+
+    pub fn set_downloads(&mut self, folder: Option<PathBuf>) {
+        self.set("downloads", &folder);
+        self.downloads = folder;
     }
 
     /// Where the settings are, to show in the file manager.

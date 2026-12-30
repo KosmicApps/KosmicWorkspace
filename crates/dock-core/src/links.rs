@@ -12,6 +12,13 @@ const SIGN_IN_HOSTS: &[&str] = &[
     "myaccount.google.com",
     "gds.google.com",
     "id.atlassian.com",
+    "auth.atlassian.com",
+    "login.microsoftonline.com",
+    "login.microsoft.com",
+    "login.live.com",
+    "account.live.com",
+    "appleid.apple.com",
+    "github.com/login",
 ];
 
 /// Matches `host` or `*.host` (subdomains only), optionally followed by a path
@@ -33,6 +40,13 @@ pub fn matches(url: &Url, pattern: &str) -> bool {
 
 pub fn matches_any<S: AsRef<str>>(url: &Url, patterns: &[S]) -> bool {
     patterns.iter().any(|p| matches(url, p.as_ref()))
+}
+
+/// How closely the best of `patterns` matches: a longer path beats a shorter one, and a
+/// host by name beats a wildcard. `None` if none match.
+pub fn rank<S: AsRef<str>>(url: &Url, patterns: &[S]) -> Option<(usize, bool)> {
+    let rank = |p: &str| (p.find('/').map_or(0, |i| p[i..].trim_end_matches('/').len()), !p.starts_with('*'));
+    patterns.iter().map(AsRef::as_ref).filter(|p| matches(url, p)).map(rank).max()
 }
 
 /// Strips Google's and Slack's redirect wrappers, repeatedly in case they nest.
@@ -80,7 +94,9 @@ pub fn slack_web_url(raw: &str) -> Option<String> {
 pub fn external(raw: &str, apps: &[App]) -> Option<(usize, String)> {
     let target = slack_web_url(raw).unwrap_or_else(|| unwrap(raw));
     let url = Url::parse(&target).ok().filter(|u| u.scheme() == "https")?;
-    apps.iter().position(|a| matches_any(&url, &a.hosts)).map(|i| (i, target))
+    // The first of equally good ones.
+    let best = apps.iter().enumerate().filter_map(|(i, a)| Some((rank(&url, &a.hosts)?, i)));
+    best.max_by_key(|(rank, i)| (*rank, std::cmp::Reverse(*i))).map(|(_, i)| (i, target))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,10 +110,25 @@ pub enum Route {
     Ignore,
 }
 
-/// The one of `others` that `url` belongs to.
+/// The one of `others` that `url` belongs to, unless it's just as much `app`'s own. Jira and
+/// Confluence share an address, for one, and only the path tells them apart.
 fn owner<'a>(url: &Url, app: &App, others: impl IntoIterator<Item = &'a App>) -> Option<&'a App> {
-    let mut others = others.into_iter().filter(|o| o.id != app.id);
-    others.find(|o| url.scheme() == "https" && matches_any(url, &o.hosts))
+    if url.scheme() != "https" {
+        return None;
+    }
+    let mut best = None;
+    let mut rank_to_beat = rank(url, &app.hosts);
+    for other in others.into_iter().filter(|o| o.id != app.id) {
+        let rank = rank(url, &other.hosts);
+        if rank > rank_to_beat {
+            (best, rank_to_beat) = (Some(other), rank);
+        }
+    }
+    best
+}
+
+fn is_sign_in(url: &Url) -> bool {
+    matches_any(url, SIGN_IN_HOSTS)
 }
 
 /// What to do when a page of `app` opens a new window. `clicked` is whether the user's own
@@ -105,15 +136,32 @@ fn owner<'a>(url: &Url, app: &App, others: impl IntoIterator<Item = &'a App>) ->
 pub fn popup<'a>(raw: &str, app: &App, others: impl IntoIterator<Item = &'a App>, clicked: bool) -> Route {
     let target = slack_web_url(raw).unwrap_or_else(|| unwrap(raw));
     let Ok(url) = Url::parse(&target) else { return Route::Ignore };
-    match url.scheme() {
-        "http" | "https" if matches_any(&url, &app.hosts) || matches_any(&url, SIGN_IN_HOSTS) => Route::InPlace(target),
-        // Pages can't open other apps or the browser by themselves.
-        "http" | "https" | "mailto" if clicked => match owner(&url, app, others) {
-            Some(other) => Route::App { id: other.id.clone(), url: target },
-            None => Route::Browser(target),
-        },
-        _ => Route::Ignore,
+    if !matches!(url.scheme(), "http" | "https" | "mailto") {
+        return Route::Ignore;
     }
+    if is_sign_in(&url) {
+        return Route::InPlace(target);
+    }
+    // Pages can't open other apps or the browser by themselves.
+    match owner(&url, app, others).filter(|_| clicked) {
+        Some(other) => Route::App { id: other.id.clone(), url: target },
+        None if matches_any(&url, &app.hosts) => Route::InPlace(target),
+        None if clicked => Route::Browser(target),
+        None => Route::Ignore,
+    }
+}
+
+/// Whether a small window a page of `app` opens, such as "Continue with Google", is shown
+/// over the page. The two talk to each other, which a page opened any other way can't do.
+pub fn window<'a>(raw: &str, app: &App, others: impl IntoIterator<Item = &'a App>, clicked: bool) -> bool {
+    // Many open it empty and fill in the address afterwards.
+    let blank = raw.is_empty() || raw == "about:blank";
+    // Calls open windows too, and fall back to the page, where their controls work.
+    let own = Url::parse(raw).is_ok_and(|u| matches_any(&u, &app.hosts));
+    if app.media && !app.custom && (blank || own) {
+        return false;
+    }
+    clicked && (blank || matches!(popup(raw, app, others, clicked), Route::InPlace(u) | Route::Browser(u) if u.starts_with("http")))
 }
 
 /// What to do when a page of `app` at `from` is about to be replaced by `raw`. `None` lets
@@ -139,7 +187,7 @@ pub fn navigation<'a>(
     }
     let target = slack_web_url(raw).unwrap_or_else(|| unwrap(raw));
     let url = Url::parse(&target).ok()?;
-    if matches_any(&url, &app.hosts) || matches_any(&url, SIGN_IN_HOSTS) {
+    if is_sign_in(&url) {
         return None;
     }
     owner(&url, app, others).map(|o| Route::App { id: o.id.clone(), url: target })
@@ -199,6 +247,39 @@ mod tests {
         assert_eq!(external("https://example.com/", &apps), None);
         assert_eq!(external("http://app.slack.com/", &apps), None);
         assert_eq!(external("--some-switch", &apps), None);
+    }
+
+    #[test]
+    fn jira_and_confluence_share_an_address() {
+        use crate::apps::Service;
+        let [jira, wiki] = [Service::Jira, Service::Confluence].map(|s| s.app("acme").unwrap());
+        let apps = [jira.clone(), wiki.clone()];
+        let (ticket, page) = ("https://acme.atlassian.net/browse/A-1", "https://acme.atlassian.net/wiki/spaces/X");
+        let to = |id: &str, url: &str| Route::App { id: id.into(), url: url.into() };
+        assert_eq!(popup(page, &jira, &apps, true), to("confluence", page));
+        assert_eq!(popup(ticket, &wiki, &apps, true), to("jira", ticket));
+        assert_eq!(popup(ticket, &jira, &apps, true), Route::InPlace(ticket.into()));
+        assert_eq!(navigation(ticket, page, &jira, &apps, true), Some(to("confluence", page)));
+        assert_eq!(navigation(page, ticket, &wiki, &apps, true), Some(to("jira", ticket)));
+        // On its own, Jira keeps them.
+        assert_eq!(navigation(ticket, page, &jira, &apps[..1], true), None);
+        for (i, url) in [ticket, page].into_iter().enumerate() {
+            assert_eq!(external(url, &apps).map(|(i, _)| i), Some(i));
+        }
+    }
+
+    #[test]
+    fn small_windows() {
+        let apps = defaults();
+        let slack = &apps[0];
+        let small = |url, clicked| window(url, slack, &apps, clicked);
+        assert!(!small("about:blank", true) && !small("https://app.slack.com/huddle", true), "calls stay in the page");
+        assert!(window("about:blank", &apps[1], &apps, true) && window("", &apps[1], &apps, true));
+        assert!(small("https://accounts.google.com/o/oauth2/auth", true));
+        assert!(small("https://login.acme.example/sso", true));
+        assert!(!small("https://accounts.google.com/o/oauth2/auth", false));
+        assert!(!small("https://meet.google.com/abc", true), "another app has it");
+        assert!(!small("mailto:a@example.com", true) && !small("javascript:alert(1)", true));
     }
 
     #[test]

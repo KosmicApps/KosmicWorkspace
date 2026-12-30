@@ -8,9 +8,16 @@ use cef::*;
 use cosmic::iced::{Rectangle, mouse::Interaction};
 
 use crate::clipboard::{self, MailRef};
-use crate::renderer::{MSG_MEDIA, MSG_NOTIFY, MSG_SHARE};
+use crate::renderer::{MSG_BADGE, MSG_MEDIA, MSG_NOTIFY, MSG_SHARE};
 use crate::surface::Region;
-use crate::view::{DialogKind, FindResult, Navigation, PageDialog, SharedRef, WebEvent};
+use crate::view::{DialogKind, Download, DownloadState, FindResult, Navigation, PageDialog, SharedRef, WebEvent, WebView};
+
+/// How big a page's own window is if it doesn't say, and the least it can be.
+const POPUP_SIZE: (u32, u32) = (500, 640);
+const POPUP_LEAST: u32 = 240;
+/// Widest site icon asked for, and how many of a page's icons are looked at.
+const ICON_SIZE: u32 = 64;
+const ICONS: usize = 4;
 
 pub(crate) fn client(shared: SharedRef, helper: Option<MailRef>) -> Client {
     DockClient::new(
@@ -22,6 +29,7 @@ pub(crate) fn client(shared: SharedRef, helper: Option<MailRef>) -> Client {
         DockJsdialogHandler::new(shared.clone()),
         DockFindHandler::new(shared.clone()),
         DockRequestHandler::new(DockResourceRequestHandler::new(helper), shared.clone()),
+        DockDownloadHandler::new(shared.clone()),
         shared,
     )
 }
@@ -44,10 +52,14 @@ wrap_client! {
         jsdialog: JsdialogHandler,
         find: FindHandler,
         request: RequestHandler,
+        download: DownloadHandler,
         shared: SharedRef,
     }
 
     impl Client {
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(self.download.clone())
+        }
         fn render_handler(&self) -> Option<RenderHandler> {
             Some(self.render.clone())
         }
@@ -82,13 +94,17 @@ wrap_client! {
         ) -> ::std::os::raw::c_int {
             let Some(message) = message else { return 0 };
             let name = CefString::from(&message.name()).to_string();
-            if ![MSG_NOTIFY, MSG_SHARE, MSG_MEDIA].contains(&name.as_str()) {
+            if ![MSG_NOTIFY, MSG_SHARE, MSG_MEDIA, MSG_BADGE].contains(&name.as_str()) {
                 return 0;
             }
             let Some(args) = message.argument_list() else { return 1 };
             let arg = |i| CefString::from(&args.string(i)).to_string();
             if name == MSG_MEDIA {
                 self.shared.borrow_mut().media_changed(|m| (m.page_camera, m.page_screen) = (arg(0) == "1", arg(1) == "1"));
+                return 1;
+            }
+            if name == MSG_BADGE {
+                push(&self.shared, WebEvent::Badge(arg(0)));
                 return 1;
             }
             if name == MSG_SHARE {
@@ -233,6 +249,17 @@ wrap_display_handler! {
             }
         }
 
+        fn on_favicon_urlchange(&self, browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
+            if !self.shared.borrow().icon {
+                return;
+            }
+            let (Some(host), Some(urls)) = (browser.and_then(|b| b.host()), icon_urls) else { return };
+            for url in std::mem::take(urls).into_iter().take(ICONS) {
+                let mut done = DockIconCallback::new(self.shared.clone());
+                host.download_image(Some(&CefString::from(url.as_str())), 1, ICON_SIZE, 0, Some(&mut done));
+            }
+        }
+
         fn on_cursor_change(
             &self,
             _browser: Option<&mut Browser>,
@@ -270,6 +297,115 @@ wrap_display_handler! {
                 }
                 (m.video, m.mic) = (video, mic);
             });
+        }
+    }
+}
+
+// Loads the first page once light or dark is set. Any sooner and it starts with the wrong one.
+wrap_dev_tools_message_observer! {
+    struct DockFirstPage {
+        shared: SharedRef,
+    }
+
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(
+            &self,
+            browser: Option<&mut Browser>,
+            _message_id: ::std::os::raw::c_int,
+            _success: ::std::os::raw::c_int,
+            _result: Option<&[u8]>,
+        ) {
+            let first = self.shared.borrow_mut().first.take();
+            if let (Some(url), Some(frame)) = (first, browser.and_then(|b| b.main_frame())) {
+                frame.load_url(Some(&CefString::from(url.as_str())));
+            }
+        }
+    }
+}
+
+wrap_download_image_callback! {
+    struct DockIconCallback {
+        shared: SharedRef,
+    }
+
+    impl DownloadImageCallback {
+        fn on_download_image_finished(
+            &self,
+            _image_url: Option<&CefString>,
+            _http_status_code: ::std::os::raw::c_int,
+            image: Option<&mut Image>,
+        ) {
+            let Some(image) = image else { return };
+            let (mut width, mut height) = (0, 0);
+            let Some(png) = image.as_png(1.0, 1, Some(&mut width), Some(&mut height)) else { return };
+            let mut bytes = vec![0; png.size()];
+            let n = png.data(Some(&mut bytes), 0);
+            bytes.truncate(n);
+            if width > 0 && !bytes.is_empty() {
+                push(&self.shared, WebEvent::Icon { png: bytes, width: width as u32 });
+            }
+        }
+    }
+}
+
+// Files are saved where the app says, and never opened.
+wrap_download_handler! {
+    struct DockDownloadHandler {
+        shared: SharedRef,
+    }
+
+    impl DownloadHandler {
+        fn can_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            _url: Option<&CefString>,
+            _request_method: Option<&CefString>,
+        ) -> ::std::os::raw::c_int {
+            1
+        }
+
+        fn on_before_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            suggested_name: Option<&CefString>,
+            callback: Option<&mut BeforeDownloadCallback>,
+        ) -> ::std::os::raw::c_int {
+            let (Some(item), Some(callback)) = (download_item, callback) else { return 0 };
+            let save_as = self.shared.borrow().save_as.clone();
+            let path = save_as(&string(suggested_name));
+            if path.as_os_str().is_empty() {
+                // Not answering cancels it.
+                return 1;
+            }
+            let id = item.id();
+            self.shared.borrow_mut().downloads.insert(id, path.clone());
+            callback.cont(Some(&crate::engine::path(&path)), 0);
+            push(&self.shared, WebEvent::Download(Download { id, path, state: DownloadState::Running }));
+            1
+        }
+
+        fn on_download_updated(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            _callback: Option<&mut DownloadItemCallback>,
+        ) {
+            let Some(item) = download_item else { return };
+            let state = if item.is_complete() == 1 {
+                DownloadState::Done
+            } else if item.is_canceled() == 1 {
+                DownloadState::Cancelled
+            } else if item.is_interrupted() == 1 {
+                DownloadState::Failed
+            } else {
+                return;
+            };
+            let id = item.id();
+            let path = self.shared.borrow_mut().downloads.remove(&id);
+            if let Some(path) = path {
+                push(&self.shared, WebEvent::Download(Download { id, path, state }));
+            }
         }
     }
 }
@@ -319,13 +455,19 @@ wrap_life_span_handler! {
             let close = {
                 let mut s = self.shared.borrow_mut();
                 s.browser = Some(browser.clone());
-                (s.close_when_created, s.hidden, s.focused)
+                (s.close_when_created, s.hidden, s.focused, s.dark)
             };
             let Some(host) = browser.host() else { return };
-            let (close, hidden, focused) = close;
+            let (close, hidden, focused, dark) = close;
             if close {
                 host.close_browser(1);
                 return;
+            }
+            if dark != crate::engine::started_dark() {
+                let mut answer = DockFirstPage::new(self.shared.clone());
+                let waiting = host.add_dev_tools_message_observer(Some(&mut answer));
+                self.shared.borrow_mut().setting_up = waiting;
+                crate::view::emulate(&host, dark);
             }
             // Asked for before the browser existed.
             if hidden {
@@ -340,7 +482,9 @@ wrap_life_span_handler! {
             {
                 let mut s = self.shared.borrow_mut();
                 s.browser = None;
+                s.setting_up = None;
                 s.dialog = None;
+                s.closed = true;
             }
             crate::view::browser_closed();
         }
@@ -352,18 +496,54 @@ wrap_life_span_handler! {
             _popup_id: ::std::os::raw::c_int,
             target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
-            _target_disposition: WindowOpenDisposition,
+            target_disposition: WindowOpenDisposition,
             user_gesture: ::std::os::raw::c_int,
-            _popup_features: Option<&PopupFeatures>,
-            _window_info: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>,
-            _settings: Option<&mut BrowserSettings>,
+            popup_features: Option<&PopupFeatures>,
+            window_info: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            settings: Option<&mut BrowserSettings>,
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
-            push(&self.shared, WebEvent::OpenRequested { url: string(target_url), user_gesture: user_gesture == 1 });
+            let (url, clicked) = (string(target_url), user_gesture == 1);
+            let rule = self.shared.borrow().popup_rule.clone();
+            if target_disposition == WindowOpenDisposition::NEW_POPUP
+                && rule(&url, clicked)
+                && let (Some(window_info), Some(client), Some(settings)) = (window_info, client, settings)
+            {
+                let asked = |set: i32, size: i32, usual| if set == 1 && size > 0 { size as u32 } else { usual };
+                let (width, height) = popup_features.map_or(POPUP_SIZE, |f| {
+                    (asked(f.width_set, f.width, POPUP_SIZE.0), asked(f.height_set, f.height, POPUP_SIZE.1))
+                });
+                let most = |size: u32, room: u32| size.max(POPUP_LEAST).min(room.max(1));
+                let size = {
+                    let s = self.shared.borrow();
+                    (most(width, s.width), most(height, s.height))
+                };
+                let popup = WebView::popup_of(&self.shared, size);
+                window_info.windowless_rendering_enabled = 1;
+                *settings = crate::view::browser_settings(60);
+                *client = Some(crate::handlers::client(popup.shared(), None));
+                crate::view::browser_opened();
+                let older = {
+                    let mut s = self.shared.borrow_mut();
+                    s.popup_state = Some(popup.shared());
+                    s.popup.replace(popup)
+                };
+                drop(older);
+                return 0;
+            }
+            push(&self.shared, WebEvent::OpenRequested { url, user_gesture: clicked });
             // Cancel: the app decides where it goes.
             1
+        }
+
+        fn on_before_popup_aborted(&self, _browser: Option<&mut Browser>, _popup_id: ::std::os::raw::c_int) {
+            let popup = self.shared.borrow_mut().popup_state.take();
+            if let Some(popup) = popup {
+                popup.borrow_mut().closed = true;
+                crate::view::browser_closed();
+            }
         }
     }
 }

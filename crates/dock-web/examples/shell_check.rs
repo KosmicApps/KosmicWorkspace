@@ -8,9 +8,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use cosmic::iced::futures::StreamExt;
-use dock_web::{DialogKind, FindResult, InputEvent, Navigation, Options, WebEvent, WebView, engine};
+use dock_web::{DialogKind, DownloadState, FindResult, InputEvent, Navigation, Options, WebEvent, WebView, engine};
 
-const PAGE: &str = "<!doctype html><title>start</title><body style='height:3000px'>
+const PAGE: &str = "<!doctype html><title>start</title><script>window.atStart = matchMedia('(prefers-color-scheme: dark)').matches</script><link rel=icon href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEklEQVR4nGNQaPjwHx9mGBkKABNUo8F20FG9AAAAAElFTkSuQmCC'><body style='height:3000px'>
 <p>apple pear apple</p><p>apple</p>
 <script>
   addEventListener('visibilitychange', () => console.log('[check]' + document.visibilityState));
@@ -21,6 +21,13 @@ struct Check {
     view: WebView,
     console: Vec<String>,
     claimed: Vec<Navigation>,
+    badges: Vec<String>,
+    icons: Vec<u32>,
+    downloads: Vec<(String, DownloadState)>,
+    opened: Vec<String>,
+    popup: Option<WebView>,
+    /// What the window the page opened logs.
+    popup_console: Vec<String>,
     failures: u32,
 }
 
@@ -45,7 +52,24 @@ impl Check {
                         }
                     }
                     WebEvent::Claimed(n) => self.claimed.push(n),
+                    WebEvent::Badge(b) => self.badges.push(b),
+                    WebEvent::Icon { png, width } if png.starts_with(b"\x89PNG") => self.icons.push(width),
+                    WebEvent::Download(d) => {
+                        let name = d.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        self.downloads.push((name, d.state));
+                    }
+                    WebEvent::OpenRequested { url, .. } => self.opened.push(url),
                     _ => {}
+                }
+            }
+            if let Some(popup) = self.view.take_popup() {
+                self.popup = Some(popup);
+            }
+            for event in self.popup.iter().flat_map(WebView::take_events) {
+                if let WebEvent::Console(line) = event
+                    && let Some((_, m)) = line.split_once("[check]")
+                {
+                    self.popup_console.push(m.to_string());
                 }
             }
         }
@@ -67,16 +91,7 @@ impl Check {
     }
 
     fn click(&self, x: i32, y: i32) {
-        for pressed in [true, false] {
-            self.view.input(InputEvent::MouseButton {
-                button: dock_web::input::MouseButton::Left,
-                pressed,
-                x,
-                y,
-                click_count: 1,
-                modifiers: 0,
-            });
-        }
+        click(&self.view, x, y);
     }
 
     /// Runs `js`, clicks if asked, and returns the one navigation claimed.
@@ -99,9 +114,17 @@ impl Check {
     }
 }
 
+fn click(view: &WebView, x: i32, y: i32) {
+    for pressed in [true, false] {
+        let button = dock_web::input::MouseButton::Left;
+        view.input(InputEvent::MouseButton { button, pressed, x, y, click_count: 1, modifiers: 0 });
+    }
+}
+
 fn main() {
     let root = std::env::temp_dir().join(format!("dock-shell-check-{}", std::process::id()));
     let config = engine::Config {
+        dark: true,
         root_cache: root.clone(),
         extra_switches: engine::default_switches(&["use-fake-device-for-media-stream".into()], false),
         verbose: false,
@@ -130,6 +153,9 @@ async fn run(root: &Path) -> u32 {
         engine::pump();
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    let saved = root.join("saved");
+    std::fs::create_dir_all(&saved).expect("a folder for downloads");
+    let saved_here = saved.clone();
     let view = WebView::new(Options {
         url: &url,
         profile: Some(&root.join("profile-check")),
@@ -138,9 +164,21 @@ async fn run(root: &Path) -> u32 {
         hidden: true,
         allow_media: Rc::new(|_| false),
         claim: Rc::new(|n| n.to.starts_with("slack:") || n.to.contains("other.invalid")),
+        popup: Rc::new(|url, clicked| clicked && !url.contains("refused")),
+        save_as: Rc::new(move |name| saved.join(format!("saved-{name}"))),
+        icon: true,
+        dark: true,
     })
     .expect("a browser");
-    let mut c = Check { view, console: Vec::new(), claimed: Vec::new(), failures: 0 };
+    let mut c = Check { view, console: Vec::new(), claimed: Vec::new(),
+        badges: Vec::new(),
+        icons: Vec::new(),
+        downloads: Vec::new(),
+        opened: Vec::new(),
+        popup: None,
+        popup_console: Vec::new(),
+        failures: 0,
+    };
 
     let created = c.until(10_000, |c| c.view.is_created()).await.0;
     c.report("the browser is created with on-demand pumping", created);
@@ -212,6 +250,106 @@ async fn run(root: &Path) -> u32 {
     c.view.execute_js("document.body.innerHTML = ''; console.log('[check]' + document.title)");
     let ok = c.logged("start").await;
     c.report("and the page stays", ok);
+
+    let ok = c.until(3000, |c| c.icons.iter().any(|w| *w > 0)).await.0;
+    c.report("the site's icon arrives", ok);
+    let scheme = "matchMedia('(prefers-color-scheme: dark)')";
+    c.view.execute_js(&format!("console.log('[check]dark ' + atStart + ' ' + {scheme}.matches)"));
+    let ok = c.logged("dark true true").await;
+    c.report("a page starts dark when the system is", ok);
+    // An embedded page, from another site as far as Chromium is concerned.
+    c.view.execute_js(&format!("{{const f = document.createElement('iframe'); f.src = 'data:text/html,<script>const q = {}; const tell = () => parent.postMessage(\"frame \" + q.matches, \"*\"); q.onchange = tell; tell()</script>'; \
+         onmessage = (e) => console.log('[check]' + e.data); document.body.append(f); {scheme}.onchange = (e) => console.log('[check]now ' + e.matches)}}", scheme.replace('\'', "\\'")));
+    let ok = c.logged("frame true").await;
+    c.report("so does a page inside it", ok);
+    c.view.set_dark(false);
+    let ok = c.until(3000, |c| ["now false", "frame false"].iter().all(|l| c.console.iter().any(|m| m == l))).await.0;
+    c.report("both follow a change to light", ok);
+    c.console.clear();
+    c.view.set_dark(true);
+    let ok = c.logged("now true").await;
+    c.report("and back", ok);
+    // The next page, and one opened after a change.
+    c.view.set_dark(false);
+    c.view.reload();
+    c.until(800, |_| false).await;
+    c.console.clear();
+    c.view.execute_js("console.log('[check]start ' + atStart)");
+    let ok = c.logged("start false").await;
+    c.report("the next page starts light too", ok);
+    let late = WebView::new(Options { profile: Some(&root.join("profile-check")), ..Options::new(&url) }).expect("a browser");
+    let mut said = Vec::new();
+    for _ in 0..300 {
+        engine::pump();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        late.execute_js("window.atStart === undefined || console.log('[check]late ' + atStart)");
+        said.extend(late.take_events().into_iter().filter_map(|e| match e { WebEvent::Console(l) => Some(l), _ => None }));
+        if said.iter().any(|l| l.contains("late ")) {
+            break;
+        }
+    }
+    if !said.iter().any(|l| l.contains("late false")) {
+        println!("     new view: {said:?}");
+    }
+    c.report("and so does a new view", said.iter().any(|l| l.contains("late false")));
+    drop(late);
+    c.view.set_dark(true);
+    c.badges.clear();
+    c.view.execute_js("navigator.setAppBadge(3); navigator.setAppBadge(); navigator.setAppBadge(0); navigator.clearAppBadge(); navigator.setAppBadge(-1).catch(() => console.log('[check]refused'))");
+    let refused = c.logged("refused").await;
+    let ok = c.until(3000, |c| c.badges == ["3", "dot", "0", ""]).await.0;
+    c.report("app badges arrive", ok && refused);
+
+    let save = "{const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['hello'])); a.download = 'a.txt'; document.body.append(a); a.click()}";
+    c.view.execute_js(save);
+    let done = ("saved-a.txt".to_string(), DownloadState::Done);
+    let ok = c.until(5000, |c| c.downloads.contains(&done)).await.0;
+    c.report("a file is saved where the app says", ok && std::fs::read(saved_here.join("saved-a.txt")).is_ok_and(|b| b == b"hello"));
+    c.report("and reported from start to end", c.downloads.len() == 2 && c.downloads[0].1 == DownloadState::Running);
+
+    // As "Continue with Google" does it: the window answers the page that opened it.
+    let open = |url: &str| format!(
+        "document.body.innerHTML = '<div style=\"position:fixed;inset:0\">x</div>'; \
+         document.body.firstChild.onclick = () => {{ window.w = window.open('{url}', 'signin', 'width=320,height=280'); \
+         console.log('[check]' + (window.w ? 'opened' : 'blocked')); \
+         if (window.w) {{ window.onmessage = (e) => console.log('[check]' + e.data); \
+         w.document.write('<title>sign in</title><script>onclick = () => {{ opener.postMessage(\"token\", \"*\"); close() }}; \
+         setTimeout(() => console.log(\"[check]size \" + innerWidth + \" \" + innerHeight), 300)<\\/script>'); }} }}"
+    );
+    c.view.execute_js(&open("about:blank"));
+    c.until(300, |_| false).await;
+    c.click(200, 200);
+    let ok = c.logged("opened").await;
+    c.report("a page can open a small window", ok && c.popup.is_some());
+    let ok = c.until(3000, |c| c.popup_console.iter().any(|l| l == "size 320 280")).await.0;
+    if !ok {
+        println!("     window: {:?} {:?}", c.popup_console, c.popup.as_ref().map(WebView::size));
+    }
+    c.report("of the size it wants", ok);
+    let ok = c.until(3000, |c| c.popup.as_ref().is_some_and(|p| p.frames_painted() > 0)).await.0;
+    c.report("which paints", ok);
+    if let Some(popup) = &c.popup {
+        click(popup, 100, 100);
+    }
+    let ok = c.logged("token").await;
+    c.report("and answers the page", ok);
+    let ok = c.until(3000, |c| c.popup.as_ref().is_some_and(WebView::is_closed)).await.0;
+    c.report("then closes itself", ok);
+    c.popup = None;
+    c.view.execute_js(&open("https://refused.invalid/"));
+    c.until(300, |_| false).await;
+    c.click(200, 200);
+    let ok = c.logged("blocked").await;
+    c.report("other windows are left to the app", ok && c.popup.is_none() && c.opened == ["https://refused.invalid/"]);
+    c.view.execute_js(&open("about:blank"));
+    c.until(300, |_| false).await;
+    c.click(200, 200);
+    c.logged("opened").await;
+    c.popup = None;
+    c.until(500, |_| false).await;
+    c.view.execute_js("console.log('[check]closed ' + window.w.closed); document.body.innerHTML = ''");
+    let ok = c.logged("closed true").await;
+    c.report("the app can close one", ok);
 
     c.view.execute_js("addEventListener('beforeunload', (e) => e.preventDefault()); console.log('[check]set')");
     c.logged("set").await;

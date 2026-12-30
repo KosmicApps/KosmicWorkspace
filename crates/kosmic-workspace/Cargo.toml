@@ -15,6 +15,9 @@ script = []
 [dependencies]
 dock-core = { path = "../dock-core" }
 dock-web = { path = "../dock-web" }
+dirs = "7"
+# For websites' own icons.
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["process", "time"] }
 tracing.workspace = true
@@ -25,7 +28,7 @@ zbus = { version = "6", default-features = false, features = ["tokio"] }
 
 [dependencies.libcosmic]
 workspace = true
-features = ["winit", "tokio", "wayland", "wgpu", "multi-window", "single-instance"]
+features = ["winit", "tokio", "wayland", "wgpu", "multi-window", "single-instance", "xdg-portal"]
 
 # `.deb` and `.rpm` packages, built by `just deb` and `just rpm` from the files that `just stage`
 # puts in target/pkg.

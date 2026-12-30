@@ -1,8 +1,8 @@
 //! One off-screen browser and the state its CEF callbacks fill in.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
-use std::path::Path;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use cef::*;
@@ -39,6 +39,29 @@ pub enum WebEvent {
     /// The user copied something in the page. Put it on the system clipboard, e.g.
     /// with `cosmic::iced::clipboard::write_data`.
     Copied(ClipboardData),
+    /// The page set the badge an installed web app would show: a number, `dot`, or empty
+    /// for none. A new page starts by clearing it.
+    Badge(String),
+    /// A picture for the site, as PNG, and its width. A page can have several.
+    Icon { png: Vec<u8>, width: u32 },
+    Download(Download),
+}
+
+/// News of a file being downloaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Download {
+    /// Unique among one view's downloads.
+    pub id: u32,
+    pub path: PathBuf,
+    pub state: DownloadState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadState {
+    Running,
+    Done,
+    Cancelled,
+    Failed,
 }
 
 /// A page being replaced by another.
@@ -131,9 +154,40 @@ pub struct Options<'a> {
     /// Whether the app handles a navigation itself; see [`WebEvent::Claimed`]. Asked about
     /// links to pages, not redirects or forms, and about any address that isn't a web page.
     pub claim: Claim,
+    /// Whether a small window the page opens, given its address and whether the user's click
+    /// caused it, is shown. The app gets it from [`WebView::take_popup`]. Otherwise it's a
+    /// [`WebEvent::OpenRequested`].
+    pub popup: PopupRule,
+    /// Where to save a file, given the name the website suggested.
+    pub save_as: SaveAs,
+    /// Send [`WebEvent::Icon`].
+    pub icon: bool,
+    /// Whether pages that follow the system should be dark.
+    pub dark: bool,
+}
+
+impl<'a> Options<'a> {
+    /// A page that may do nothing special and keeps nothing.
+    pub fn new(url: &'a str) -> Self {
+        Self {
+            url,
+            profile: None,
+            size: (400, 300),
+            scale: 1.0,
+            hidden: false,
+            allow_media: Rc::new(|_| false),
+            claim: Rc::new(|_| false),
+            popup: Rc::new(|_, _| false),
+            save_as: Rc::new(|_| PathBuf::new()),
+            icon: false,
+            dark: false,
+        }
+    }
 }
 
 pub type Claim = Rc<dyn Fn(&Navigation) -> bool>;
+pub type PopupRule = Rc<dyn Fn(&str, bool) -> bool>;
+pub type SaveAs = Rc<dyn Fn(&str) -> PathBuf>;
 
 /// What the user chose to share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,8 +216,23 @@ pub(crate) struct Shared {
     pub browser: Option<Browser>,
     pub hidden: bool,
     pub focused: bool,
+    pub dark: bool,
+    /// The first page, if it has to wait for the browser to be set up.
+    pub first: Option<String>,
+    pub setting_up: Option<Registration>,
     pub allow_media: Rc<dyn Fn(&str) -> bool>,
     pub claim: Claim,
+    pub popup_rule: PopupRule,
+    pub save_as: SaveAs,
+    pub icon: bool,
+    /// Files being downloaded, by CEF's id.
+    pub downloads: HashMap<u32, PathBuf>,
+    /// A window the page opened, until the app takes it.
+    pub popup: Option<WebView>,
+    /// The state of the latest window the page opened.
+    pub popup_state: Option<SharedRef>,
+    /// The browser is gone, e.g. because the page closed its window.
+    pub closed: bool,
     pub media: MediaSources,
     pub dialog: Option<(PageDialog, JsdialogCallback)>,
     pub find: Option<FindResult>,
@@ -198,6 +267,10 @@ pub(crate) fn open_browsers() -> usize {
     OPEN.get()
 }
 
+pub(crate) fn browser_opened() {
+    OPEN.set(OPEN.get() + 1);
+}
+
 pub(crate) fn browser_closed() {
     OPEN.set(OPEN.get().saturating_sub(1));
 }
@@ -217,21 +290,13 @@ impl WebView {
 
     /// The clipboard bridge's hidden browser, in its own in-memory profile.
     pub(crate) fn clipboard_helper(url: &str, mail: MailRef) -> Option<Self> {
-        let options =
-            Options {
-                url,
-                profile: None,
-                size: (16, 16),
-                scale: 1.0,
-                hidden: false,
-                allow_media: Rc::new(|_| false),
-                claim: Rc::new(|_| false),
-            };
+        let options = Options { size: (16, 16), ..Options::new(url) };
         Self::create(options, Some(mail))
     }
 
     fn create(options: Options, helper: Option<MailRef>) -> Option<Self> {
-        let Options { url, profile, size: (width, height), scale, hidden, allow_media, claim } = options;
+        let Options { url, profile, size: (width, height), scale, hidden, allow_media, claim, popup, save_as, icon, dark } = options;
+        let late = dark != crate::engine::started_dark();
         let shared = Rc::new(RefCell::new(Shared {
             width: width.max(1),
             height: height.max(1),
@@ -245,8 +310,18 @@ impl WebView {
             browser: None,
             hidden,
             focused: false,
+            dark,
+            first: late.then(|| url.to_string()),
+            setting_up: None,
             allow_media,
             claim,
+            popup_rule: popup,
+            save_as,
+            icon,
+            downloads: HashMap::new(),
+            popup: None,
+            popup_state: None,
+            closed: false,
             media: MediaSources::default(),
             dialog: None,
             find: None,
@@ -259,12 +334,7 @@ impl WebView {
             windowless_rendering_enabled: 1,
             ..Default::default()
         };
-        let settings = BrowserSettings {
-            windowless_frame_rate: if helper.is_some() { 1 } else { 60 },
-            // Opaque white until the page paints, rather than transparent.
-            background_color: 0xFFFF_FFFF,
-            ..Default::default()
-        };
+        let settings = browser_settings(if helper.is_some() { 1 } else { 60 });
         if let Some(dir) = profile {
             // CEF refuses to create a profile whose folder doesn't exist.
             let _ = std::fs::create_dir_all(dir);
@@ -279,16 +349,86 @@ impl WebView {
         let started = browser_host_create_browser(
             Some(&window_info),
             Some(&mut client),
-            Some(&CefString::from(url)),
+            Some(&CefString::from(if late { "about:blank" } else { url })),
             Some(&settings),
             None,
             context.as_mut(),
         );
         if started == 1 {
-            OPEN.set(OPEN.get() + 1);
+            browser_opened();
         }
         let surface = Surface::new(shared.borrow().frame.clone());
         (started == 1).then_some(Self { shared, surface })
+    }
+
+    /// The view for a window that the page of `opener` is opening. CEF makes its browser.
+    pub(crate) fn popup_of(opener: &SharedRef, size: (u32, u32)) -> Self {
+        let shared = {
+            let s = opener.borrow();
+            Shared {
+                width: size.0,
+                height: size.1,
+                scale: s.scale,
+                frame: SharedFrame::default(),
+                popup_rect: None,
+                cursor: Interaction::Idle,
+                ime_caret: None,
+                events: Vec::new(),
+                frames_painted: 0,
+                browser: None,
+                hidden: false,
+                focused: false,
+                dark: s.dark,
+                first: None,
+                setting_up: None,
+                allow_media: s.allow_media.clone(),
+                // It may go wherever the sign-in leads.
+                claim: Rc::new(|_| false),
+                popup_rule: Rc::new(|_, _| false),
+                save_as: s.save_as.clone(),
+                icon: false,
+                downloads: HashMap::new(),
+                popup: None,
+                popup_state: None,
+                closed: false,
+                media: MediaSources::default(),
+                dialog: None,
+                find: None,
+                find_first: None,
+                close_when_created: false,
+                held: None,
+            }
+        };
+        let shared = Rc::new(RefCell::new(shared));
+        let surface = Surface::new(shared.borrow().frame.clone());
+        Self { shared, surface }
+    }
+
+    pub(crate) fn shared(&self) -> SharedRef {
+        self.shared.clone()
+    }
+
+    /// A small window the page opened since last asked, such as a sign-in. Show it over the
+    /// page until it [`is_closed`](Self::is_closed); dropping it closes it.
+    pub fn take_popup(&self) -> Option<WebView> {
+        self.shared.borrow_mut().popup.take()
+    }
+
+    /// Whether the browser has gone, e.g. as the page closed its own window.
+    pub fn is_closed(&self) -> bool {
+        self.shared.borrow().closed
+    }
+
+    /// Logical pixels.
+    pub fn size(&self) -> (u32, u32) {
+        let s = self.shared.borrow();
+        (s.width, s.height)
+    }
+
+    /// The address of the page now, empty until there is one.
+    pub fn address(&self) -> String {
+        let frame = self.browser().and_then(|b| b.main_frame());
+        frame.map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default()
     }
 
     fn browser(&self) -> Option<Browser> {
@@ -374,6 +514,14 @@ impl WebView {
             host.notify_screen_info_changed();
             host.was_resized();
             host.invalidate(PaintElementType::VIEW);
+        }
+    }
+
+    /// Tells pages that follow the system whether it's dark, at once.
+    pub fn set_dark(&self, dark: bool) {
+        self.shared.borrow_mut().dark = dark;
+        if let Some(host) = self.host() {
+            emulate(&host, dark);
         }
     }
 
@@ -502,6 +650,15 @@ impl WebView {
     }
 }
 
+pub(crate) fn browser_settings(frame_rate: i32) -> BrowserSettings {
+    BrowserSettings {
+        windowless_frame_rate: frame_rate,
+        // Opaque white until the page paints, rather than transparent.
+        background_color: 0xFFFF_FFFF,
+        ..Default::default()
+    }
+}
+
 fn host(shared: &SharedRef) -> Option<BrowserHost> {
     let browser = shared.borrow().browser.clone();
     browser?.host()
@@ -618,6 +775,14 @@ fn send_key(host: &BrowserHost, key: &KeyInput) {
             host.send_key_event(Some(&event));
         }
     }
+}
+
+/// Overrides what the engine was started with. The browser keeps to it on every page.
+pub(crate) fn emulate(host: &BrowserHost, dark: bool) {
+    let media = r#"{"features":[{"name":"prefers-color-scheme","value":"VALUE"}]}"#;
+    let params = media.replace("VALUE", if dark { "dark" } else { "light" });
+    let mut params = cef::parse_json(Some(&CefString::from(params.as_str())), Default::default()).and_then(|v| v.dictionary());
+    host.execute_dev_tools_method(0, Some(&CefString::from("Emulation.setEmulatedMedia")), params.as_mut());
 }
 
 #[cfg(test)]

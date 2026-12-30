@@ -6,11 +6,14 @@
   <name>KosmicWorkspace</name>
   <summary>Your web apps side by side in one window</summary>
   <description>
-    <p>Keep Slack, Gmail, Calendar, Meet, WhatsApp and Jira together in one window for the COSMIC desktop.</p>
+    <p>Keep Slack, Teams, Gmail, WhatsApp, GitHub, Notion and any other website you use together in one window for the COSMIC desktop.</p>
     <ul>
+      <li>16 services to choose from, or add any website by its address</li>
+      <li>Unread counts on each icon</li>
       <li>Profiles, such as Work and Personal, each with its own services and sign-ins</li>
       <li>Links open in the app they belong to</li>
       <li>A status bar that shows which app is using your camera or microphone</li>
+      <li>Downloads, to a folder you choose</li>
     </ul>
   </description>
   <developer id="com.kosmicapps">
@@ -28,6 +31,23 @@
     <category>COSMIC</category>
     <category>Network</category>
   </categories>
+  <releases>
+    <release version="0.2.0" date="2026-12-30">
+      <description>
+        <ul>
+          <li>Ten more services: Microsoft Teams, Discord, Telegram, Google Drive, Google Chat, Outlook, Confluence, GitHub, Linear and Notion</li>
+          <li>Add any website by its address</li>
+          <li>Unread counts on each icon</li>
+          <li>Downloads, to a folder you choose</li>
+          <li>Put the icons in any order</li>
+          <li>Sign-in windows, such as Continue with Google</li>
+          <li>Websites follow the desktop's light or dark theme</li>
+          <li>Right-click an icon to go back to its home page</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-12-30"/>
+  </releases>
   <content_rating type="oars-1.1">
     <content_attribute id="social-chat">intense</content_attribute>
   </content_rating>
