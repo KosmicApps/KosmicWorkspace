@@ -107,8 +107,9 @@ The website goes live last, so it never offers a download that isn't there.
       cookies and storage survive the move (rehearsed on throwaway folders).
 - [x] The maintainer opens KosmicWorkspace and is still signed in, and calls work.
 - [x] After the rename, old GitHub links redirect.
-- [ ] A trial run of each release workflow passes with a throwaway key and publishes nothing.
-- [ ] In clean Ubuntu, Debian and Fedora containers, both apps install together from the new
+- [x] A trial run of each release workflow passes and publishes nothing (KosmicMail 52751182316,
+      KosmicWorkspace 52754625525).
+- [x] In clean Ubuntu, Debian and Fedora containers, both apps install together from the new
       repository, and signatures verify against
       `EF99 9463 904C E983 5979 A1B7 9128 CFF7 7CD6 A9E2`.
 - [ ] Installing KosmicMail over CosmicMail 0.3.1 removes the old app, and following the website's note
@@ -117,7 +118,7 @@ The website goes live last, so it never offers a download that isn't there.
       Ubuntu 24.04 and 26.04, Debian 13 and Fedora 45 containers (`packaging/test-install.sh`).
 - [x] The same on Ubuntu 24.04 with its limit on sandboxes turned on. That needs a real machine, so
       the release workflow's `sandbox-test` job does it (passed in run 52751257416).
-- [ ] The website works at phone and desktop widths, in light and dark, and every link resolves.
+- [x] The website works at phone and desktop widths, in light and dark, and every link resolves.
 - [ ] The maintainer installs both apps from the website, and a later release arrives through the
       normal system update.
 
@@ -138,3 +139,6 @@ The website goes live last, so it never offers a download that isn't there.
 - 2026-12-30: `KosmicApps/packages` is built and tested locally with a throwaway key: both apps install
   together on Ubuntu 26.04, and KosmicWorkspace on Debian 13 and Fedora 45.
 - 2026-12-30: The maintainer chose to make everything public without waiting for System76's reply.
+- 2026-12-30: Released KosmicMail 0.4.0 and KosmicWorkspace 0.1.0, published both at
+  `packages.kosmicapps.com`, and put the new website live at `kosmicapps.com`. The website has no note
+  about CosmicMail: the maintainer chose to forget it, as nobody was told about it.
