@@ -29,33 +29,33 @@ camera-check:
 media-check:
     cargo run -p dock-web --release --example media_check
 
-# Run CosmicWorkspace from the source tree: `just run`, or `just run https://meet.google.com/…`
+# Run KosmicWorkspace from the source tree: `just run`, or `just run https://meet.google.com/…`
 run *args:
-    cargo run -p cosmic-workspace --release -- {{args}}
+    cargo run -p kosmic-workspace --release -- {{args}}
 
 # Install for this user: the program, a launcher that knows where CEF is, and a menu
 # entry. Needs `just cef` first. Doesn't change which app opens slack:// links.
 install:
-    cargo build -p cosmic-workspace --release
-    install -Dm755 target/release/cosmic-workspace ~/.local/lib/cosmic-workspace/cosmic-workspace
+    cargo build -p kosmic-workspace --release
+    install -Dm755 target/release/kosmic-workspace ~/.local/lib/kosmic-workspace/kosmic-workspace
     mkdir -p ~/.local/bin ~/.local/share/applications
-    sed "s|@CEF_PATH@|{{CEF_PATH}}|; s|@HOME@|$HOME|" data/cosmic-workspace.sh > ~/.local/bin/cosmic-workspace
-    chmod 755 ~/.local/bin/cosmic-workspace
-    install -Dm644 data/cosmic-workspace.svg ~/.local/share/icons/hicolor/scalable/apps/dev.kirkdiamond.CosmicWorkspace.svg
-    sed "s|@HOME@|$HOME|" data/dev.kirkdiamond.CosmicWorkspace.desktop > ~/.local/share/applications/dev.kirkdiamond.CosmicWorkspace.desktop
-    desktop-file-validate ~/.local/share/applications/dev.kirkdiamond.CosmicWorkspace.desktop
+    sed "s|@CEF_PATH@|{{CEF_PATH}}|; s|@HOME@|$HOME|" data/kosmic-workspace.sh > ~/.local/bin/kosmic-workspace
+    chmod 755 ~/.local/bin/kosmic-workspace
+    install -Dm644 data/kosmic-workspace.svg ~/.local/share/icons/hicolor/scalable/apps/com.kosmicapps.Workspace.svg
+    sed "s|@HOME@|$HOME|" data/com.kosmicapps.Workspace.desktop > ~/.local/share/applications/com.kosmicapps.Workspace.desktop
+    desktop-file-validate ~/.local/share/applications/com.kosmicapps.Workspace.desktop
     update-desktop-database -q ~/.local/share/applications || true
 
-# Open slack:// links (from Slack's "Launching…" page) in CosmicWorkspace.
+# Open slack:// links (from Slack's "Launching…" page) in KosmicWorkspace.
 slack-links:
-    xdg-mime default dev.kirkdiamond.CosmicWorkspace.desktop x-scheme-handler/slack
+    xdg-mime default com.kosmicapps.Workspace.desktop x-scheme-handler/slack
 
-# Remove what `just install` added. Sign-ins in ~/.local/share/cosmic-workspace stay.
+# Remove what `just install` added. Sign-ins in ~/.local/share/kosmic-workspace stay.
 uninstall:
-    rm -f ~/.local/lib/cosmic-workspace/cosmic-workspace ~/.local/bin/cosmic-workspace
-    rm -f ~/.local/share/applications/dev.kirkdiamond.CosmicWorkspace.desktop ~/.config/autostart/dev.kirkdiamond.CosmicWorkspace.desktop
-    rm -f ~/.local/share/icons/hicolor/scalable/apps/dev.kirkdiamond.CosmicWorkspace.svg
+    rm -f ~/.local/lib/kosmic-workspace/kosmic-workspace ~/.local/bin/kosmic-workspace
+    rm -f ~/.local/share/applications/com.kosmicapps.Workspace.desktop ~/.config/autostart/com.kosmicapps.Workspace.desktop
+    rm -f ~/.local/share/icons/hicolor/scalable/apps/com.kosmicapps.Workspace.svg
 
-# Phase 0 spike. Extra Chromium switches: COSMIC_WORKSPACE_CEF_FLAGS="ozone-platform=x11 …"
+# Phase 0 spike. Extra Chromium switches: KOSMIC_WORKSPACE_CEF_FLAGS="ozone-platform=x11 …"
 spike *args:
     cargo run -p dock-spike --release -- {{args}}

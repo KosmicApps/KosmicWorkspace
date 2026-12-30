@@ -1,8 +1,8 @@
-//! CosmicWorkspace: web apps side by side in one COSMIC window.
+//! KosmicWorkspace: web apps side by side in one COSMIC window.
 //!
-//! `cosmic-workspace` starts it or raises the running one; `cosmic-workspace <url>` also opens an `https://` or
+//! `kosmic-workspace` starts it or raises the running one; `kosmic-workspace <url>` also opens an `https://` or
 //! `slack://` link in the app it belongs to. Extra Chromium switches can be passed in
-//! `COSMIC_WORKSPACE_CEF_FLAGS`.
+//! `KOSMIC_WORKSPACE_CEF_FLAGS`.
 
 mod instance;
 #[cfg(feature = "script")]
@@ -20,13 +20,13 @@ use cosmic::app::Settings;
 use cosmic::iced::Size;
 use dock_web::engine;
 
-pub const APP_ID: &str = "dev.kirkdiamond.CosmicWorkspace";
+pub const APP_ID: &str = "com.kosmicapps.Workspace";
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "cosmic_workspace=info,dock_core=info,dock_web=info".into()),
+                .unwrap_or_else(|_| "kosmic_workspace=info,dock_core=info,dock_web=info".into()),
         )
         .init();
 
@@ -37,7 +37,7 @@ fn main() -> ExitCode {
     let Some(root) = data_dir() else { return fail("couldn't find the home folder") };
     // Scripted runs change settings and load stand-in pages: never on someone's real folders.
     #[cfg(feature = "script")]
-    if !helper && std::env::var_os("COSMIC_WORKSPACE_SCRIPT").is_some() && !script::is_isolated() {
+    if !helper && std::env::var_os("KOSMIC_WORKSPACE_SCRIPT").is_some() && !script::is_isolated() {
         return fail("scripts need XDG_CONFIG_HOME, XDG_DATA_HOME and XDG_STATE_HOME set to full paths in a temporary folder");
     }
     // Two copies can't share the profiles, so settle who runs before CEF starts.
@@ -57,7 +57,7 @@ fn main() -> ExitCode {
         store
     });
 
-    let switches: Vec<String> = std::env::var("COSMIC_WORKSPACE_CEF_FLAGS")
+    let switches: Vec<String> = std::env::var("KOSMIC_WORKSPACE_CEF_FLAGS")
         .unwrap_or_default()
         .split_whitespace()
         .map(|s| s.trim_start_matches('-').to_string())
@@ -65,7 +65,7 @@ fn main() -> ExitCode {
     let config = engine::Config {
         root_cache: root.clone(),
         extra_switches: engine::default_switches(&switches, engine::is_wayland()),
-        verbose: std::env::var_os("COSMIC_WORKSPACE_CEF_VERBOSE").is_some(),
+        verbose: std::env::var_os("KOSMIC_WORKSPACE_CEF_VERBOSE").is_some(),
     };
     match engine::start(&config) {
         Ok(engine::Startup::Helper(code)) => return ExitCode::from(code as u8),
@@ -88,7 +88,7 @@ fn main() -> ExitCode {
 }
 
 fn fail(message: &str) -> ExitCode {
-    eprintln!("cosmic-workspace: {message}");
+    eprintln!("kosmic-workspace: {message}");
     ExitCode::FAILURE
 }
 
@@ -99,5 +99,5 @@ fn data_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::home_dir().map(|h| h.join(".local/share")))
-        .map(|p| p.join("cosmic-workspace"))
+        .map(|p| p.join("kosmic-workspace"))
 }

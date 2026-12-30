@@ -1,4 +1,4 @@
-//! One CosmicWorkspace at a time: a second launch hands its link to the first and exits.
+//! One KosmicWorkspace at a time: a second launch hands its link to the first and exits.
 
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
@@ -10,21 +10,21 @@ use zbus::Variant;
 
 use crate::APP_ID;
 
-/// The action name for opening a link in the running CosmicWorkspace.
+/// The action name for opening a link in the running KosmicWorkspace.
 pub const OPEN: &str = "open";
 /// How long the first instance may take to start listening.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// Becomes the running CosmicWorkspace, holding the returned lock until exit, or passes `link` to
+/// Becomes the running KosmicWorkspace, holding the returned lock until exit, or passes `link` to
 /// the one that already runs (`None`).
 pub fn claim(root: &Path, link: Option<&str>) -> Result<Option<File>, String> {
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let path = root.join("cosmic-workspace.lock");
+    let path = root.join("kosmic-workspace.lock");
     let file = File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => {
-            zbus::block_on(activate(link)).map_err(|e| format!("CosmicWorkspace is already running but didn't answer: {e}"))?;
+            zbus::block_on(activate(link)).map_err(|e| format!("KosmicWorkspace is already running but didn't answer: {e}"))?;
             Ok(None)
         }
         Err(TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),

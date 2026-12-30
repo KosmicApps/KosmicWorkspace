@@ -13,7 +13,7 @@ use crate::store::{self, Store};
 use crate::view::{notice, page_radius, rounded, service_icon, tile};
 
 /// The app's own icon.
-const ICON: &[u8] = include_bytes!("../../../data/cosmic-workspace.svg");
+const ICON: &[u8] = include_bytes!("../../../data/kosmic-workspace.svg");
 /// Widest the settings get.
 const WIDTH: f32 = 720.0;
 
@@ -234,7 +234,7 @@ fn general<'a>(store: &'a Store, page: &'a Page) -> Element<'a, Message> {
         .title("General")
         .add(
             settings::item::builder("Launch on login")
-                .description("Open CosmicWorkspace when you log in to your computer.")
+                .description("Open KosmicWorkspace when you log in to your computer.")
                 .toggler_maybe(store.autostart, store.editable().then_some(|on| send(Change::Autostart(on)))),
         )
         .add(
@@ -364,7 +364,7 @@ fn about<'a>() -> Element<'a, Message> {
     settings::section()
         .title("About")
         .add(
-            settings::item::builder("CosmicWorkspace")
+            settings::item::builder("KosmicWorkspace")
                 .description(format!("Version {}", env!("CARGO_PKG_VERSION")))
                 .icon(widget::svg(widget::svg::Handle::from_memory(ICON)).width(48).height(48))
                 .control(widget::space::horizontal().width(0)),
@@ -376,7 +376,7 @@ fn about<'a>() -> Element<'a, Message> {
 fn delete_dialog(name: &str) -> Element<'_, Message> {
     widget::dialog()
         .title(format!("Delete {name}?"))
-        .body("Its apps close now. Their sign-ins are removed from this computer the next time CosmicWorkspace starts.")
+        .body("Its apps close now. Their sign-ins are removed from this computer the next time KosmicWorkspace starts.")
         .primary_action(button::destructive("Delete").on_press(send(Change::Delete)))
         .secondary_action(button::standard("Cancel").on_press(send(Change::AskDelete(false))))
         .into()

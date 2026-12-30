@@ -1,6 +1,6 @@
 //! Settings and saved state, both through `cosmic-config`.
 //!
-//! Settings are in `~/.config/cosmic/dev.kirkdiamond.CosmicWorkspace/v1/`: `profiles` lists
+//! Settings are in `~/.config/cosmic/com.kosmicapps.Workspace/v1/`: `profiles` lists
 //! the profiles and their web apps, `autostart` and `notifications` are `true` or `false`.
 //! The settings page changes them; edits by hand apply at the next start. `apps` is the list
 //! from before profiles: it's read once, to make the first one, and then left alone.
@@ -100,7 +100,7 @@ impl Store {
         let loaded = settings.as_ref().map_err(Clone::clone).and_then(load);
         let (profiles, new, problem) = match loaded {
             Ok((profiles, new)) => (profiles, new, None),
-            Err(e) => (fresh(), false, Some(format!("The settings file has a mistake, so CosmicWorkspace is using its defaults: {e}"))),
+            Err(e) => (fresh(), false, Some(format!("The settings file has a mistake, so KosmicWorkspace is using its defaults: {e}"))),
         };
         if let Some(p) = &problem {
             tracing::warn!("[config] {p}");
@@ -209,7 +209,7 @@ fn config_dir() -> Option<PathBuf> {
 /// The installed app's launcher, which knows where CEF is. `None` when running from the
 /// source tree.
 fn launcher() -> Option<String> {
-    std::env::var("COSMIC_WORKSPACE_LAUNCHER").ok()
+    std::env::var("KOSMIC_WORKSPACE_LAUNCHER").ok()
 }
 
 /// Whether this is the installed app. Only it has a desktop entry that can be given links.
@@ -250,7 +250,7 @@ fn this_build() -> Vec<String> {
 
 fn autostart_entry(command: &[String]) -> String {
     let exec: Vec<String> = command.iter().map(|arg| quoted(arg)).collect();
-    format!("[Desktop Entry]\nType=Application\nName=CosmicWorkspace\nExec={}\nIcon={APP_ID}\n", exec.join(" "))
+    format!("[Desktop Entry]\nType=Application\nName=KosmicWorkspace\nExec={}\nIcon={APP_ID}\n", exec.join(" "))
 }
 
 /// An argument as the desktop entry format wants it.
@@ -275,8 +275,8 @@ mod tests {
 
     #[test]
     fn autostart_commands_are_quoted() {
-        let entry = autostart_entry(&["env".into(), "CEF_PATH=/a b/100%".into(), "/x/cosmic-workspace".into()]);
-        assert!(entry.contains("\nExec=\"env\" \"CEF_PATH=/a b/100%%\" \"/x/cosmic-workspace\"\n"), "{entry}");
+        let entry = autostart_entry(&["env".into(), "CEF_PATH=/a b/100%".into(), "/x/kosmic-workspace".into()]);
+        assert!(entry.contains("\nExec=\"env\" \"CEF_PATH=/a b/100%%\" \"/x/kosmic-workspace\"\n"), "{entry}");
         assert_eq!(quoted("a$b"), r#""a\\$b""#);
         assert_eq!(quoted(r"a\b"), r#""a\\\\b""#);
     }

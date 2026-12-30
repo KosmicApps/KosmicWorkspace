@@ -634,7 +634,7 @@ wrap_resource_request_handler! {
                     let value = CefString::from(&request.header_by_name(Some(&name))).to_string();
                     if let Some(value) = crate::brand::with_chrome(&value) {
                         request.set_header_by_name(Some(&name), Some(&CefString::from(value.as_str())), 1);
-                        if std::env::var_os("COSMIC_WORKSPACE_BRAND_DEBUG").is_some() {
+                        if std::env::var_os("KOSMIC_WORKSPACE_BRAND_DEBUG").is_some() {
                             eprintln!("[brand] {} {name}: {value}", CefString::from(&request.url()));
                         }
                     }

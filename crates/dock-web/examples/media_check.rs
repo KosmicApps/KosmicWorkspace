@@ -84,7 +84,7 @@ fn main() {
     let config = engine::Config {
         root_cache: root.clone(),
         extra_switches: engine::default_switches(&["use-fake-device-for-media-stream".into()], false),
-        verbose: std::env::var_os("COSMIC_WORKSPACE_CEF_VERBOSE").is_some(),
+        verbose: std::env::var_os("KOSMIC_WORKSPACE_CEF_VERBOSE").is_some(),
     };
     match engine::start(&config) {
         Ok(engine::Startup::Helper(code)) => std::process::exit(code),

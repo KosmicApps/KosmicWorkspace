@@ -1,4 +1,4 @@
-//! Drives the app for automated checks (`--features script`). `COSMIC_WORKSPACE_SCRIPT` holds
+//! Drives the app for automated checks (`--features script`). `KOSMIC_WORKSPACE_SCRIPT` holds
 //! steps separated by `;`, each waiting first: `1500 shot /tmp/a.ppm; 200 key 2`.
 //! Pictures are of the app's own window only.
 
@@ -49,7 +49,7 @@ pub fn is_isolated() -> bool {
 }
 
 pub fn steps() -> impl Stream<Item = Step> {
-    let script = std::env::var("COSMIC_WORKSPACE_SCRIPT").unwrap_or_default();
+    let script = std::env::var("KOSMIC_WORKSPACE_SCRIPT").unwrap_or_default();
     let steps: Vec<(u64, Step)> = script.split(';').filter_map(|s| parse(s.trim())).collect();
     stream::iter(steps)
         .then(|(ms, step)| async move {
