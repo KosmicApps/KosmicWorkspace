@@ -105,7 +105,7 @@ The website goes live last, so it never offers a download that isn't there.
 ## Acceptance criteria
 - [x] This app builds, passes its lint, unit tests and scripted checks under the new name, and saved
       cookies and storage survive the move (rehearsed on throwaway folders).
-- [ ] The maintainer opens KosmicWorkspace and is still signed in.
+- [x] The maintainer opens KosmicWorkspace and is still signed in, and calls work.
 - [x] After the rename, old GitHub links redirect.
 - [ ] A trial run of each release workflow passes with a throwaway key and publishes nothing.
 - [ ] In clean Ubuntu, Debian and Fedora containers, both apps install together from the new
