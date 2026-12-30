@@ -58,13 +58,13 @@ folder `~/Code/cosmic-workspace`.
 - Its packages remove the old `cosmicmail` package if it's there (`Conflicts` and `Replaces`, or
   `Obsoletes`), so the two never sit side by side.
 
-### 4. Shared packages, same key
+### 4. Shared packages, one key
 - A new repository, `KosmicApps/packages`, served by Pages at `packages.kosmicapps.com`. Its workflow
   collects the newest release of each app, signs the `.rpm` files, builds the indexes, tests
   installing in clean containers, and only then deploys. It runs by hand and once a day.
 - It reuses CosmicMail's scripts, changed to take a list of apps. Adding an app means adding a line.
-- The maintainer adds a "KosmicApps Packages" label to the key (the fingerprint doesn't change), and
-  puts the key into this repository's `release` environment. The private key and passphrase never
+- The maintainer makes a new "KosmicApps Packages" key and puts it into this repository's `release`
+  environment. The private key and passphrase never
   pass through the agent.
 - One version of each app is kept: about 160 MB for mail and 300 MB for workspace. If that outgrows
   Pages, it can move to Cloudflare R2 at the same address.
@@ -98,7 +98,6 @@ folder `~/Code/cosmic-workspace`.
 The website goes live last, so it never offers a download that isn't there.
 
 ## Out of scope
-- A new key.
 - Moving CosmicMail users' accounts, settings or updates across.
 - An arm64 build, AppImage or Flatpak of KosmicWorkspace.
 - Contacting System76 or Dock's author: the maintainer does that.
@@ -111,7 +110,7 @@ The website goes live last, so it never offers a download that isn't there.
 - [ ] A trial run of each release workflow passes with a throwaway key and publishes nothing.
 - [ ] In clean Ubuntu, Debian and Fedora containers, both apps install together from the new
       repository, and signatures verify against
-      `1BFD A262 1E66 268C C40B 5897 99E9 2300 A7CC 54AC`.
+      `EF99 9463 904C E983 5979 A1B7 9128 CFF7 7CD6 A9E2`.
 - [ ] Installing KosmicMail over CosmicMail 0.3.1 removes the old app, and following the website's note
       leaves no warnings from `apt update`.
 - [x] The packaged KosmicWorkspace installs, starts with its sandbox on and is removed cleanly in clean
@@ -134,3 +133,8 @@ The website goes live last, so it never offers a download that isn't there.
   The `.rpm` lists its libraries by hand: the automatic list included our own `libcef.so` and
   libraries that only Ubuntu's libraries need, so Fedora refused it.
 - 2026-12-30: The whole git history was searched for keys, tokens and private addresses. None found.
+- 2026-12-30: The maintainer decided to forget CosmicMail, which was never promoted: no placeholder
+  organisation, and a new signing key instead of the old one. The new key is RSA 4096 with no expiry.
+- 2026-12-30: `KosmicApps/packages` is built and tested locally with a throwaway key: both apps install
+  together on Ubuntu 26.04, and KosmicWorkspace on Debian 13 and Fedora 45.
+- 2026-12-30: The maintainer chose to make everything public without waiting for System76's reply.
