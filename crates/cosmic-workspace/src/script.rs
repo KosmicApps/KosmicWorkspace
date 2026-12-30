@@ -96,6 +96,7 @@ fn change(s: &str) -> Option<Change> {
     };
     Some(match verb {
         "new" => Change::NewProfile,
+        "autostart" => Change::Autostart(rest == "on"),
         "pick" => Change::Pick(rest.parse().ok()?),
         "rename" => Change::Rename(rest.into()),
         "ask" => Change::AskDelete(true),

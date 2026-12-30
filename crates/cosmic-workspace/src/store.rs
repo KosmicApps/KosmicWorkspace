@@ -108,7 +108,7 @@ impl Store {
         let settings = settings.ok();
         let flag = |key, default| settings.as_ref().and_then(|c| c.get(key).ok()).unwrap_or(default);
         let (autostart, notifications) = (flag("autostart", false), flag("notifications", true));
-        sync_autostart(autostart);
+        sync_autostart(autostart, false);
 
         let state_file = Config::new_state(APP_ID, VERSION).ok();
         let mut state: State = state_file.as_ref().and_then(|c| c.get("shell").ok()).unwrap_or_default();
@@ -149,7 +149,7 @@ impl Store {
     pub fn set_autostart(&mut self, on: bool) {
         self.autostart = on;
         self.set("autostart", on);
-        sync_autostart(on);
+        sync_autostart(on, true);
     }
 
     pub fn set_notifications(&mut self, on: bool) {
@@ -206,31 +206,78 @@ fn config_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".config")))
 }
 
-/// Whether this is the installed app, which autostart needs.
-pub fn is_installed() -> bool {
-    std::env::var_os("COSMIC_WORKSPACE_LAUNCHER").is_some()
+/// The installed app's launcher, which knows where CEF is. `None` when running from the
+/// source tree.
+fn launcher() -> Option<String> {
+    std::env::var("COSMIC_WORKSPACE_LAUNCHER").ok()
 }
 
-/// Adds or removes the app's autostart entry. `COSMIC_WORKSPACE_LAUNCHER` is set by the installed
-/// launcher, which knows where CEF is; without it there's nothing safe to start.
-fn sync_autostart(enabled: bool) {
+/// Whether this is the installed app. Only it has a desktop entry that can be given links.
+pub fn is_installed() -> bool {
+    launcher().is_some()
+}
+
+/// Adds or removes the app's autostart entry. From the source tree it starts this same
+/// build, but leaves an entry that's already there alone at start-up (`changed` is false):
+/// it may be the installed app's.
+fn sync_autostart(enabled: bool, changed: bool) {
     let Some(config) = config_dir() else { return };
     let file = config.join("autostart").join(format!("{APP_ID}.desktop"));
-    let result = match (enabled, std::env::var("COSMIC_WORKSPACE_LAUNCHER")) {
-        (false, _) if !file.exists() => Ok(()),
-        (false, _) => std::fs::remove_file(&file),
-        (true, Ok(launcher)) => std::fs::create_dir_all(config.join("autostart"))
-            .and_then(|()| std::fs::write(&file, autostart_entry(&launcher))),
-        (true, Err(_)) => {
-            tracing::warn!("[autostart] only works for the installed app (`just install`)");
-            Ok(())
-        }
+    let result = if !enabled {
+        if file.exists() { std::fs::remove_file(&file) } else { Ok(()) }
+    } else if !changed && !is_installed() && file.exists() {
+        Ok(())
+    } else {
+        let command = match launcher() {
+            Some(launcher) => vec![launcher],
+            None => this_build(),
+        };
+        std::fs::create_dir_all(config.join("autostart"))
+            .and_then(|()| std::fs::write(&file, autostart_entry(&command)))
     };
     if let Err(e) = result {
         tracing::warn!("[autostart] {}: {e}", file.display());
     }
 }
 
-fn autostart_entry(launcher: &str) -> String {
-    format!("[Desktop Entry]\nType=Application\nName=CosmicWorkspace\nExec=\"{launcher}\"\nIcon={APP_ID}\n")
+/// Runs this program with the CEF libraries it's using now.
+fn this_build() -> Vec<String> {
+    let set = |name: &str| std::env::var(name).ok().map(|value| format!("{name}={value}"));
+    let program = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let variables = [set("CEF_PATH"), set("LD_LIBRARY_PATH")].into_iter().flatten();
+    std::iter::once("env".to_string()).chain(variables).chain([program]).collect()
+}
+
+fn autostart_entry(command: &[String]) -> String {
+    let exec: Vec<String> = command.iter().map(|arg| quoted(arg)).collect();
+    format!("[Desktop Entry]\nType=Application\nName=CosmicWorkspace\nExec={}\nIcon={APP_ID}\n", exec.join(" "))
+}
+
+/// An argument as the desktop entry format wants it.
+fn quoted(arg: &str) -> String {
+    let mut out = String::from("\"");
+    for c in arg.chars() {
+        match c {
+            // Once for the quotes, and once more as every value in the file is unescaped.
+            '"' | '`' | '$' => out.extend(["\\\\", c.encode_utf8(&mut [0; 4])]),
+            '\\' => out.push_str("\\\\\\\\"),
+            '%' => out.push_str("%%"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autostart_commands_are_quoted() {
+        let entry = autostart_entry(&["env".into(), "CEF_PATH=/a b/100%".into(), "/x/cosmic-workspace".into()]);
+        assert!(entry.contains("\nExec=\"env\" \"CEF_PATH=/a b/100%%\" \"/x/cosmic-workspace\"\n"), "{entry}");
+        assert_eq!(quoted("a$b"), r#""a\\$b""#);
+        assert_eq!(quoted(r"a\b"), r#""a\\\\b""#);
+    }
 }

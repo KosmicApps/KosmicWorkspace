@@ -12,6 +12,8 @@ use crate::shell::{Dock, Message, open_in_browser};
 use crate::store::{self, Store};
 use crate::view::{notice, page_radius, rounded, service_icon, tile};
 
+/// The app's own icon.
+const ICON: &[u8] = include_bytes!("../../../data/cosmic-workspace.svg");
 /// Widest the settings get.
 const WIDTH: f32 = 720.0;
 
@@ -222,17 +224,19 @@ fn general<'a>(store: &'a Store, page: &'a Page) -> Element<'a, Message> {
     let slack_on = page.slack_links.as_ref().is_some_and(|now| now.as_ref() == Some(&ours));
     let before = &store.state.slack_before;
     let (slack_about, slack_free) = match (installed, slack_on) {
-        (false, _) => ("Works once the app is installed (just install).", false),
+        (false, _) => ("Available in the installed app.", false),
         (true, true) if before.is_empty() => ("There's no other app to give them back to.", false),
         (true, true) => ("Turning this off gives them back to the app that had them before.", true),
         (true, false) => ("Takes them over from the app that opens them now.", true),
     };
     let slack_free = slack_free && page.slack_links.is_some() && store.editable();
-    let start = settings::item::builder("Start when I log in");
-    let start = if installed { start } else { start.description("Works once the app is installed (just install).") };
     settings::section()
         .title("General")
-        .add(start.toggler_maybe(store.autostart, (installed && store.editable()).then_some(|on| send(Change::Autostart(on)))))
+        .add(
+            settings::item::builder("Launch on login")
+                .description("Open CosmicWorkspace when you log in to your computer.")
+                .toggler_maybe(store.autostart, store.editable().then_some(|on| send(Change::Autostart(on)))),
+        )
         .add(
             settings::item::builder("Open Slack links from other programs")
                 .description(slack_about)
@@ -359,7 +363,12 @@ fn more_services<'a>(page: &'a Page, profile: &Profile, editable: bool) -> Optio
 fn about<'a>() -> Element<'a, Message> {
     settings::section()
         .title("About")
-        .add(settings::item("CosmicWorkspace", text::body(format!("Version {}", env!("CARGO_PKG_VERSION")))))
+        .add(
+            settings::item::builder("CosmicWorkspace")
+                .description(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                .icon(widget::svg(widget::svg::Handle::from_memory(ICON)).width(48).height(48))
+                .control(widget::space::horizontal().width(0)),
+        )
         .add(settings::item("Settings folder", button::standard("Open").on_press(send(Change::OpenFolder))))
         .into()
 }
