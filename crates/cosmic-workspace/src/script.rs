@@ -8,8 +8,10 @@ use cosmic::app::Core;
 use cosmic::iced::futures::{Stream, StreamExt, stream};
 use cosmic::iced::window;
 use cosmic::{Application, Task};
+use dock_core::apps::Service;
 use dock_core::shortcuts::{self, Mods};
 
+use crate::settings::{Change, Flag};
 use crate::shell::{Dock, Message};
 
 #[derive(Debug, Clone)]
@@ -27,6 +29,17 @@ pub enum Message2 {
     Escape,
     Enter,
     Type(String),
+    ToggleSettings,
+    Profile(usize),
+    Settings(Change),
+}
+
+/// Whether settings, sign-ins and state are all kept in a temporary folder. A relative path
+/// doesn't count: it's ignored, and the real folders would be used.
+pub fn is_isolated() -> bool {
+    ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"].iter().all(|name| {
+        std::env::var_os(name).is_some_and(|dir| std::path::Path::new(&dir).starts_with(std::env::temp_dir()))
+    })
 }
 
 pub fn steps() -> impl Stream<Item = Step> {
@@ -51,6 +64,9 @@ fn parse(s: &str) -> Option<(u64, Step)> {
         "state" => Step::State(rest),
         "escape" => Step::Send(Message2::Escape),
         "enter" => Step::Send(Message2::Enter),
+        "settings" => Step::Send(Message2::ToggleSettings),
+        "profile" => Step::Send(Message2::Profile(rest.parse().ok()?)),
+        "change" => Step::Send(Message2::Settings(change(&rest)?)),
         "type" => Step::Send(Message2::Type(rest)),
         _ => {
             eprintln!("script: unknown step {s:?}");
@@ -58,6 +74,31 @@ fn parse(s: &str) -> Option<(u64, Step)> {
         }
     };
     Some((ms, step))
+}
+
+/// A change on the settings page: `add jira`, `media slack on`, `rename Home`…
+fn change(s: &str) -> Option<Change> {
+    let (verb, rest) = s.split_once(' ').unwrap_or((s, ""));
+    let flag = |flag| {
+        let (app, on) = rest.split_once(' ')?;
+        Some(Change::Set { app: app.into(), flag, on: on == "on" })
+    };
+    Some(match verb {
+        "new" => Change::NewProfile,
+        "pick" => Change::Pick(rest.parse().ok()?),
+        "rename" => Change::Rename(rest.into()),
+        "ask" => Change::AskDelete(true),
+        "delete" => Change::Delete,
+        "unfold" => Change::Unfold(rest.into()),
+        "remove" => Change::Remove(rest.into()),
+        "site" => Change::Site(rest.into()),
+        "add" => Change::Add(Service::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(rest))?),
+        "media" => flag(Flag::Media)?,
+        "start" => flag(Flag::AtStart)?,
+        "notify" => flag(Flag::Notifications)?,
+        "notifications" => Change::Notifications(rest == "on"),
+        _ => return None,
+    })
 }
 
 pub fn run(dock: &mut Dock, step: Step) -> Task<cosmic::Action<Message>> {
@@ -71,6 +112,9 @@ pub fn run(dock: &mut Dock, step: Step) -> Task<cosmic::Action<Message>> {
         }
         Step::Send(Message2::Escape) => dock.update(Message::Escape),
         Step::Send(Message2::Enter) => dock.update(Message::Enter),
+        Step::Send(Message2::ToggleSettings) => dock.update(Message::ToggleSettings),
+        Step::Send(Message2::Profile(i)) => dock.update(Message::Profile(i)),
+        Step::Send(Message2::Settings(change)) => dock.update(Message::Settings(change)),
         Step::Send(Message2::Type(text)) => {
             let message = if dock.find.is_some() { Message::Find(text) } else { Message::Answer(text) };
             dock.update(message)

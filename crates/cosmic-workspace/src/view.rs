@@ -3,12 +3,13 @@
 use cosmic::cosmic_theme::Density;
 use cosmic::iced::widget::{opaque, stack};
 use cosmic::iced::{Alignment, Background, Border, Color, Length, mouse};
-use cosmic::widget::{self, button, container, icon, text, text_input, tooltip};
+use cosmic::widget::{self, button, container, dropdown, icon, text, text_input, tooltip};
 use cosmic::{Element, theme};
 use dock_core::apps::{self, App, Service};
 use dock_web::{DialogKind, PageDialog, ShareKind, WebView, widget::web_view};
 use url::Url;
 
+use crate::settings;
 use crate::shell::{Dock, Message, Slot, is_shortcut};
 
 const SIDEBAR: f32 = 64.0;
@@ -20,14 +21,19 @@ const MESSAGE_LIMIT: usize = 600;
 
 pub fn window(dock: &Dock) -> Element<'_, Message> {
     let mut sidebar = widget::column::with_capacity(dock.slots.len()).spacing(8).align_x(Alignment::Center);
-    for (i, slot) in dock.slots.iter().enumerate() {
-        sidebar = sidebar.push(app_button(i, slot, i == dock.active));
+    for (n, (i, slot)) in dock.sidebar().enumerate() {
+        sidebar = sidebar.push(app_button(n, i, slot, dock.settings.is_none() && Some(i) == dock.active));
     }
+    let front = match (&dock.settings, dock.current()) {
+        (Some(page), _) => settings::view(dock, page),
+        (None, Some(slot)) => page(dock, slot),
+        (None, None) => empty(dock),
+    };
     widget::row::with_capacity(2)
         .push(widget::scrollable(sidebar.width(SIDEBAR)).width(SIDEBAR).height(Length::Fill))
         .push(
             widget::column::with_capacity(2)
-                .push(container(page(dock)).padding([0, GAP, 0, 0]).width(Length::Fill).height(Length::Fill))
+                .push(container(front).padding([0, GAP, 0, 0]).width(Length::Fill).height(Length::Fill))
                 .push(status_bar(dock)),
         )
         .into()
@@ -35,10 +41,22 @@ pub fn window(dock: &Dock) -> Element<'_, Message> {
 
 /// The strip below the page.
 fn status_bar(dock: &Dock) -> Element<'_, Message> {
-    let mut bar = widget::row::with_capacity(dock.slots.len()).spacing(4).align_y(Alignment::Center);
+    let store = &dock.store;
+    let names: Vec<String> = store.profiles.iter().map(|p| p.name.clone()).collect();
+    let profile = store.profiles.iter().position(|p| p.id == store.state.profile);
+    let cog = button::icon(icon::from_name("emblem-system-symbolic"))
+        .selected(dock.settings.is_some())
+        .on_press(Message::ToggleSettings);
+    let mut bar = widget::row::with_capacity(dock.slots.len() + 3)
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .push((names.len() > 1).then(|| dropdown(names, profile, Message::Profile)));
     for (i, slot) in dock.slots.iter().enumerate().filter(|(_, s)| s.media.camera || s.media.mic) {
-        bar = bar.push(media_indicator(i, slot));
+        bar = bar.push(media_indicator(i, slot, dock.full_name(slot)));
     }
+    let bar = bar
+        .push(widget::space::horizontal())
+        .push(tooltip(cog, text::body("Settings"), tooltip::Position::Top));
     container(bar)
         .padding([0, GAP, 0, 0])
         .width(Length::Fill)
@@ -47,8 +65,7 @@ fn status_bar(dock: &Dock) -> Element<'_, Message> {
 }
 
 /// Says an app is using the microphone or camera. A click goes to the app.
-fn media_indicator(i: usize, slot: &Slot) -> Element<'_, Message> {
-    let name = &slot.app.name;
+fn media_indicator(i: usize, slot: &Slot, name: String) -> Element<'_, Message> {
     let used = match (slot.media.mic, slot.media.camera) {
         (true, true) => "microphone and camera",
         (true, false) => "microphone",
@@ -64,7 +81,7 @@ fn media_indicator(i: usize, slot: &Slot) -> Element<'_, Message> {
         .align_y(Alignment::Center)
         .push(slot.media.mic.then(|| symbol("audio-input-microphone-symbolic")))
         .push(slot.media.camera.then(|| symbol("camera-web-symbolic")))
-        .push(text::body(name.as_str()));
+        .push(text::body(name.clone()));
     let button = button::custom(row).padding([4, 10]).class(theme::Button::Text).on_press(Message::Activate(i));
     tooltip(button, text::body(format!("{name} is using your {used}")), tooltip::Position::Top).into()
 }
@@ -80,20 +97,17 @@ fn bar_height(maximized: bool) -> u16 {
     if maximized { height } else { height - 1 }
 }
 
-fn app_button(i: usize, slot: &Slot, active: bool) -> Element<'_, Message> {
+/// `n` is its place in the sidebar and `i` in `slots`.
+fn app_button(n: usize, i: usize, slot: &Slot, active: bool) -> Element<'_, Message> {
     // Faded until it's loaded.
     let alpha = if slot.view.is_some() { 1.0 } else { 0.5 };
-    let tile = match apps::service(&slot.app.url) {
-        Some(service) => service_icon(service, alpha),
-        None => letter_tile(&slot.app, alpha),
-    };
     // The corner is where badges go. For now it says an app is waiting for an answer.
     let dot = (!active && slot.is_asking()).then(|| {
         container(filled(10.0, 10.0, 5.0, |t| t.cosmic().accent_color().into()))
             .align_x(Alignment::End)
             .width(TILE)
     });
-    let button = button::custom(stack![tile].push(dot))
+    let button = button::custom(stack![tile(&slot.app, alpha)].push(dot))
         .padding(8)
         .class(theme::Button::Icon)
         .selected(active)
@@ -103,7 +117,7 @@ fn app_button(i: usize, slot: &Slot, active: bool) -> Element<'_, Message> {
     } else {
         widget::space::horizontal().width(4.0).into()
     };
-    let tip = if i < 9 { format!("{} (Ctrl+{})", slot.app.name, i + 1) } else { slot.app.name.clone() };
+    let tip = if n < 9 { format!("{} (Ctrl+{})", slot.app.name, n + 1) } else { slot.app.name.clone() };
     widget::row::with_capacity(3)
         .width(SIDEBAR)
         .align_y(Alignment::Center)
@@ -113,14 +127,23 @@ fn app_button(i: usize, slot: &Slot, active: bool) -> Element<'_, Message> {
         .into()
 }
 
+/// An app's icon.
+pub fn tile<'a>(app: &App, alpha: f32) -> Element<'a, Message> {
+    match apps::service(&app.url) {
+        Some(service) => service_icon(service, alpha),
+        None => letter_tile(app, alpha),
+    }
+}
+
 /// The service's own logo, in its own colours. Sources are in `icons/README.md`.
-fn service_icon<'a>(service: Service, alpha: f32) -> Element<'a, Message> {
+pub fn service_icon<'a>(service: Service, alpha: f32) -> Element<'a, Message> {
     let svg: &'static [u8] = match service {
         Service::Slack => include_bytes!("../icons/slack.svg"),
         Service::Gmail => include_bytes!("../icons/gmail.svg"),
         Service::Calendar => include_bytes!("../icons/calendar.svg"),
         Service::WhatsApp => include_bytes!("../icons/whatsapp.svg"),
         Service::Meet => include_bytes!("../icons/meet.svg"),
+        Service::Jira => include_bytes!("../icons/jira.svg"),
     };
     widget::svg(widget::svg::Handle::from_memory(svg)).width(TILE).height(TILE).opacity(alpha).into()
 }
@@ -154,13 +177,24 @@ fn filled<'a>(width: f32, height: f32, radius: f32, color: fn(&cosmic::Theme) ->
 }
 
 /// The same rounding COSMIC gives windows.
-fn page_radius() -> f32 {
+pub fn page_radius() -> f32 {
     let radius = theme::active().cosmic().corner_radii.radius_s[0];
     if radius < 4.0 { radius } else { radius + 4.0 }
 }
 
-fn page(dock: &Dock) -> Element<'_, Message> {
-    let slot = dock.current();
+/// What a profile without apps shows.
+fn empty(dock: &Dock) -> Element<'_, Message> {
+    let name = dock.store.profile(&dock.store.state.profile).map_or("This profile", |p| &p.name);
+    let hint = widget::column::with_capacity(2)
+        .spacing(16)
+        .align_x(Alignment::Center)
+        .push(text::title4(format!("{name} has no services yet")))
+        .push(button::suggested("Add a service").on_press(Message::ToggleSettings));
+    let card = container(hint).center(Length::Fill).class(rounded(page_radius(), |t| t.cosmic().primary(false).base.into()));
+    stack![card].push(dock.notice.as_ref().map(|n| notice(n))).width(Length::Fill).height(Length::Fill).into()
+}
+
+fn page<'a>(dock: &'a Dock, slot: &'a Slot) -> Element<'a, Message> {
     let view = slot.view.as_ref();
     let radius = page_radius();
     let (cursor, caret) = view.map_or((mouse::Interaction::Idle, None), |v| (v.cursor(), v.ime_caret()));
@@ -199,7 +233,7 @@ fn page(dock: &Dock) -> Element<'_, Message> {
         .into()
 }
 
-fn rounded<'a>(radius: f32, color: fn(&cosmic::Theme) -> Color) -> theme::Container<'a> {
+pub fn rounded<'a>(radius: f32, color: fn(&cosmic::Theme) -> Color) -> theme::Container<'a> {
     theme::Container::custom(move |theme| container::Style {
         background: Some(Background::Color(color(theme))),
         border: Border { radius: radius.into(), ..Default::default() },
@@ -208,7 +242,7 @@ fn rounded<'a>(radius: f32, color: fn(&cosmic::Theme) -> Color) -> theme::Contai
 }
 
 fn find_bar<'a>(dock: &'a Dock, text: &'a str) -> Element<'a, Message> {
-    let result = dock.current().view.as_ref().and_then(WebView::find_result).filter(|_| !text.is_empty());
+    let result = dock.current().and_then(|s| s.view.as_ref()).and_then(WebView::find_result).filter(|_| !text.is_empty());
     let count = result.map_or(String::new(), |r| format!("{} of {}", r.current, r.total));
     let small = |name: &'static str, message| button::icon(icon::from_name(name)).on_press(message);
     let bar = widget::row::with_capacity(5)
@@ -229,7 +263,7 @@ fn find_bar<'a>(dock: &'a Dock, text: &'a str) -> Element<'a, Message> {
     container(bar).align_x(Alignment::End).width(Length::Fill).padding(12).into()
 }
 
-fn notice(message: &str) -> Element<'_, Message> {
+pub fn notice(message: &str) -> Element<'_, Message> {
     let row = widget::row::with_capacity(2)
         .spacing(12)
         .align_y(Alignment::Center)

@@ -1,5 +1,6 @@
 //! The window: which app is in front, and what its pages ask for.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -18,7 +19,8 @@ use dock_web::{DialogKind, InputEvent, MediaUse, Options, ShareKind, WebEvent, W
 use url::Url;
 
 use crate::instance;
-use crate::store::Store;
+use crate::settings::{self, Page};
+use crate::store::{self, Store};
 
 /// How long a passing notice stays up.
 const NOTICE: Duration = Duration::from_secs(8);
@@ -42,7 +44,12 @@ pub enum Message {
     /// CEF has work to do.
     Pump,
     Input(InputEvent),
+    /// The app at this position in `slots`.
     Activate(usize),
+    /// The profile at this position in the settings.
+    Profile(usize),
+    ToggleSettings,
+    Settings(settings::Change),
     Shortcut(Action),
     Escape,
     /// Enter, when no text field took it.
@@ -56,7 +63,7 @@ pub enum Message {
     Answer(String),
     DialogDone(bool),
     Share(Option<ShareKind>),
-    NotificationClicked { app: usize, id: String },
+    NotificationClicked { app: String, id: String },
     DismissNotice,
     /// The notice with this number has been up long enough.
     NoticeOver(u32),
@@ -68,9 +75,11 @@ pub enum Message {
 /// The window's name, shown with the active app's.
 const TITLE: &str = "CosmicWorkspace";
 
-/// One app in the sidebar.
+/// One app. Those of every profile are there, but the sidebar shows the current profile's.
 pub struct Slot {
     pub app: App,
+    /// Id of its profile.
+    pub profile: String,
     pub view: Option<WebView>,
     /// Load as soon as possible.
     wanted: bool,
@@ -85,6 +94,26 @@ pub struct Slot {
 }
 
 impl Slot {
+    fn new(app: App, profile: String) -> Self {
+        Self {
+            app,
+            profile,
+            view: None,
+            wanted: false,
+            link: None,
+            ready: false,
+            media: MediaUse::default(),
+            share: None,
+        }
+    }
+
+    /// Lets the page use the camera, microphone and screen, or not, as the app is set.
+    fn allow(&self) {
+        if let (Some(view), Ok(url)) = (&self.view, Url::parse(&self.app.url)) {
+            view.allow_site(&url.origin().ascii_serialization(), self.app.media);
+        }
+    }
+
     /// Waiting for the user to answer something.
     pub fn is_asking(&self) -> bool {
         self.share.is_some() || self.view.as_ref().is_some_and(WebView::has_dialog)
@@ -94,9 +123,14 @@ impl Slot {
 pub struct Dock {
     core: Core,
     root: PathBuf,
-    store: Store,
+    pub store: Store,
     pub slots: Vec<Slot>,
-    pub active: usize,
+    /// Position in `slots`. `None` in a profile with no apps.
+    pub active: Option<usize>,
+    /// The settings page, while it's open in place of the web page.
+    pub settings: Option<Page>,
+    /// Every app and its profile, for the pages' permission checks.
+    allowed: Rc<RefCell<Vec<(String, App)>>>,
     /// Whether keys go to the page rather than the app's own fields.
     page_focused: bool,
     window_focused: bool,
@@ -113,19 +147,39 @@ pub struct Dock {
     pub notice: Option<String>,
     notices: u32,
     changed: Option<Instant>,
+    /// The profiles have changes to save.
+    profiles_changed: bool,
 }
 
 impl Dock {
-    pub fn current(&self) -> &Slot {
-        &self.slots[self.active]
+    pub fn current(&self) -> Option<&Slot> {
+        self.active.and_then(|i| self.slots.get(i))
     }
 
     fn view(&self) -> Option<&WebView> {
-        self.current().view.as_ref()
+        self.current()?.view.as_ref()
+    }
+
+    /// The page in front is waiting for an answer.
+    fn is_asking(&self) -> bool {
+        self.settings.is_none() && self.current().is_some_and(Slot::is_asking)
     }
 
     pub fn page_has_keyboard(&self) -> bool {
-        self.page_focused && !self.current().is_asking()
+        self.page_focused && self.settings.is_none() && !self.is_asking()
+    }
+
+    /// The apps of the profile in front, with their positions in `slots`.
+    pub fn sidebar(&self) -> impl Iterator<Item = (usize, &Slot)> {
+        self.slots.iter().enumerate().filter(|(_, s)| s.profile == self.store.state.profile)
+    }
+
+    /// An app's name, with its profile's if that isn't the one in front.
+    pub fn full_name(&self, slot: &Slot) -> String {
+        match self.store.profile(&slot.profile) {
+            Some(p) if p.id != self.store.state.profile => format!("{} · {}", slot.app.name, p.name),
+            _ => slot.app.name.clone(),
+        }
     }
 
     fn scale(&self) -> f32 {
@@ -152,7 +206,7 @@ impl Dock {
             let events = self.slots[i].view.as_ref().map(WebView::take_events).unwrap_or_default();
             tasks.extend(events.into_iter().map(|e| self.handle(i, e)));
         }
-        let asking = self.current().is_asking();
+        let asking = self.is_asking();
         if asking != self.was_asking {
             tasks.push(self.asking_changed(asking));
         }
@@ -169,27 +223,30 @@ impl Dock {
             return;
         }
         let waiting = |i: &usize| self.slots[*i].wanted && self.slots[*i].view.is_none();
-        let Some(i) = std::iter::once(self.active).chain(0..self.slots.len()).find(waiting) else { return };
+        let Some(i) = self.active.into_iter().chain(0..self.slots.len()).find(waiting) else { return };
         let scale = self.scale();
-        let all: Rc<[App]> = self.slots.iter().map(|s| s.app.clone()).collect();
+        let allowed = self.allowed.clone();
         let slot = &mut self.slots[i];
-        // Chrome requires profiles to be directly inside the root folder.
-        let profile = self.root.join(format!("profile-{}", slot.app.profile));
+        let folder = store::session_folder(&self.root, &slot.app.session);
+        let profile = slot.profile.clone();
         let link = slot.link.take();
         slot.view = WebView::new(Options {
             url: link.as_deref().unwrap_or(&slot.app.url),
-            profile: Some(&profile),
+            profile: Some(&folder),
             size,
             scale,
-            hidden: i != self.active,
-            allow_media: Rc::new(move |origin| apps::may_use_media(&all, origin)),
+            hidden: Some(i) != self.active || self.settings.is_some(),
+            allow_media: Rc::new(move |origin| {
+                let allowed = allowed.borrow();
+                apps::may_use_media(allowed.iter().filter(|(p, _)| *p == profile).map(|(_, a)| a), origin)
+            }),
         });
         if slot.view.is_none() {
             // Not again on every pump.
             slot.wanted = false;
             self.notice = Some(format!("{} couldn't be opened. Restart CosmicWorkspace to try again.", self.slots[i].app.name));
         }
-        if i == self.active {
+        if Some(i) == self.active {
             self.sync_focus();
         }
     }
@@ -199,13 +256,11 @@ impl Dock {
         let slot = &mut self.slots[i];
         let Some(view) = slot.view.as_ref().filter(|v| !slot.ready && v.is_created()) else { return };
         slot.ready = true;
-        if let Ok(url) = Url::parse(&slot.app.url) {
-            view.allow_site(&url.origin().ascii_serialization(), slot.app.media);
-        }
         // A link that arrived in the meantime.
         if let Some(link) = slot.link.take() {
             view.load_url(&link);
         }
+        slot.allow();
         self.apply_zoom(i);
     }
 
@@ -233,9 +288,15 @@ impl Dock {
                 Popup::Browser(url) => return Task::perform(open_in_browser(url), |()| Message::Nothing.into()),
                 Popup::Ignore => tracing::info!("[popup] {name}: ignored a pop-up"),
             },
+            WebEvent::Notification { .. } if !self.store.notifications || !slot.app.notifications => {}
             WebEvent::Notification { id, title, body, .. } => {
+                let app = slot.app.id.clone();
+                let title = match self.store.profile(&slot.profile) {
+                    Some(p) if self.store.profiles.len() > 1 => format!("{title} · {}", p.name),
+                    _ => title,
+                };
                 return Task::perform(show_notification(title, body), move |clicked| {
-                    if clicked { Message::NotificationClicked { app: i, id: id.clone() } } else { Message::Nothing }.into()
+                    if clicked { Message::NotificationClicked { app: app.clone(), id: id.clone() } } else { Message::Nothing }.into()
                 });
             }
             WebEvent::PermissionGranted { origin, what } => tracing::info!("[permission] {name}: {origin} {what}"),
@@ -268,22 +329,20 @@ impl Dock {
         }
     }
 
-    fn activate(&mut self, i: usize) -> Task {
-        if i >= self.slots.len() {
-            return Task::none();
+    /// Puts the current page in the background.
+    fn hide_page(&mut self) {
+        self.close_find();
+        if let Some(old) = self.view() {
+            old.input(InputEvent::Focus(false));
+            old.set_hidden(true);
         }
-        if i != self.active {
-            self.close_find();
-            if let Some(old) = self.view() {
-                old.input(InputEvent::Focus(false));
-                old.set_hidden(true);
-            }
-            self.active = i;
-            self.store.state.active = self.slots[i].app.id.clone();
-            self.touch();
-        }
-        self.slots[i].wanted = true;
-        if let Some(view) = &self.slots[i].view {
+    }
+
+    /// Brings the current page to the front, unless the settings are.
+    fn show_page(&mut self) -> Task {
+        if self.settings.is_none()
+            && let Some(view) = self.view()
+        {
             // Background views miss resizes.
             if let Some((width, height)) = self.page_size {
                 view.input(InputEvent::Resized { width, height });
@@ -292,12 +351,127 @@ impl Dock {
         }
         self.page_focused = true;
         self.sync_focus();
-        let asking = self.current().is_asking();
+        let asking = self.is_asking();
         Task::batch([self.asking_changed(asking), self.retitle()])
     }
 
+    fn activate(&mut self, i: usize) -> Task {
+        if i >= self.slots.len() {
+            return Task::none();
+        }
+        if self.active != Some(i) {
+            self.hide_page();
+        }
+        self.settings = None;
+        self.set_active(i);
+        self.show_page()
+    }
+
+    /// Makes the app at `i` and its profile the current ones, without showing it.
+    fn set_active(&mut self, i: usize) {
+        let slot = &mut self.slots[i];
+        slot.wanted = true;
+        let (profile, app) = (slot.profile.clone(), slot.app.id.clone());
+        // The profile's other apps load the first time it comes to the front.
+        for other in self.slots.iter_mut().filter(|s| s.profile == profile && !s.app.on_demand) {
+            other.wanted = true;
+        }
+        self.active = Some(i);
+        self.store.state.fronts.insert(profile.clone(), app);
+        self.store.state.profile = profile;
+        self.touch();
+    }
+
+    /// The app to show in a profile: the one that was in front last, or else the first.
+    fn front(&self, profile: &str) -> Option<usize> {
+        let last = self.store.state.fronts.get(profile);
+        let mut apps = self.slots.iter().enumerate().filter(|(_, s)| s.profile == profile);
+        let first = apps.clone().next();
+        apps.find(|(_, s)| Some(&s.app.id) == last).or(first).map(|(i, _)| i)
+    }
+
+    fn switch_profile(&mut self, id: &str) -> Task {
+        if let Some(i) = self.front(id) {
+            return self.activate(i);
+        }
+        self.hide_page();
+        self.settings = None;
+        self.active = None;
+        self.store.state.profile = id.to_string();
+        self.touch();
+        self.retitle()
+    }
+
+    fn toggle_settings(&mut self) -> Task {
+        if self.settings.take().is_some() {
+            return self.show_page();
+        }
+        self.hide_page();
+        self.settings = self.store.profile(&self.store.state.profile).map(Page::new);
+        self.sync_focus();
+        let asking = self.is_asking();
+        Task::batch([self.asking_changed(asking), self.retitle()])
+    }
+
+    /// Brings `slots` in line with the profiles in the store. Apps that are gone close.
+    pub fn sync_profiles(&mut self) {
+        let front = self.current().map(|s| s.app.id.clone());
+        let mut old = std::mem::take(&mut self.slots);
+        for profile in &self.store.profiles {
+            for app in &profile.apps {
+                let slot = match old.iter().position(|s| s.app.id == app.id) {
+                    Some(i) => Slot { app: app.clone(), ..old.swap_remove(i) },
+                    None => {
+                        let mut slot = Slot::new(app.clone(), profile.id.clone());
+                        slot.wanted = profile.id == self.store.state.profile && !app.on_demand;
+                        slot
+                    }
+                };
+                self.slots.push(slot);
+            }
+        }
+        *self.allowed.borrow_mut() = self.slots.iter().map(|s| (s.profile.clone(), s.app.clone())).collect();
+
+        let state = &mut self.store.state;
+        state.fronts.retain(|id, _| self.store.profiles.iter().any(|p| p.id == *id));
+        state.zoom.retain(|id, _| self.slots.iter().any(|s| s.app.id == *id));
+        if !self.store.profiles.iter().any(|p| p.id == state.profile) {
+            state.profile = self.store.profiles[0].id.clone();
+        }
+        let profile = state.profile.clone();
+        self.active = self.slots.iter().position(|s| Some(&s.app.id) == front.as_ref() && s.profile == profile);
+        if self.active.is_none()
+            && let Some(i) = self.front(&profile)
+        {
+            self.set_active(i);
+        }
+        self.touch();
+    }
+
+    /// Saves changes to the profiles a moment later.
+    pub fn profiles_changed(&mut self) {
+        self.profiles_changed = true;
+        self.touch();
+    }
+
+    /// Applies a change to whether the app may use the camera, microphone and screen.
+    pub fn media_allowed(&mut self, app: &str) {
+        let Some(slot) = self.slots.iter_mut().find(|s| s.app.id == app) else { return };
+        if let Some(view) = &slot.view {
+            if let Some(id) = slot.share.take() {
+                view.share_chosen(&id, None);
+            }
+            slot.allow();
+            view.reload();
+        }
+    }
+
     pub fn title(&self) -> String {
-        format!("{TITLE} - {}", self.current().app.name)
+        match (&self.settings, self.current()) {
+            (Some(_), _) => format!("{TITLE} - Settings"),
+            (None, Some(slot)) => format!("{TITLE} - {}", slot.app.name),
+            (None, None) => TITLE.into(),
+        }
     }
 
     fn retitle(&mut self) -> Task {
@@ -310,28 +484,37 @@ impl Dock {
 
     fn shortcut(&mut self, action: Action) -> Task {
         match action {
-            Action::Switch(i) => return self.activate(i),
+            Action::Switch(n) => {
+                let found = self.sidebar().nth(n).map(|(i, _)| i);
+                return found.map_or_else(Task::none, |i| self.activate(i));
+            }
             Action::Next | Action::Previous => {
-                let loaded: Vec<bool> = self.slots.iter().map(|s| s.wanted).collect();
-                if let Some(i) = apps::next_eligible(self.active, action == Action::Next, &loaded) {
-                    return self.activate(i);
+                let (apps, loaded): (Vec<usize>, Vec<bool>) = self.sidebar().map(|(i, s)| (i, s.wanted)).unzip();
+                let at = apps.iter().position(|i| Some(*i) == self.active).unwrap_or(0);
+                if let Some(next) = apps::next_eligible(at, action == Action::Next, &loaded) {
+                    return self.activate(apps[next]);
                 }
             }
             Action::Quit => {
                 self.save();
                 return iced::exit();
             }
+            // The rest are about the page, which isn't in front.
+            _ if self.settings.is_some() => {}
             // The page is frozen until its question is answered.
-            _ if self.current().is_asking() => {}
+            _ if self.is_asking() => {}
             Action::Reload => self.view().into_iter().for_each(WebView::reload),
             Action::Home => {
-                if let Some(v) = self.view() {
-                    v.load_url(&self.current().app.url);
+                if let Some(slot) = self.current()
+                    && let Some(v) = &slot.view
+                {
+                    v.load_url(&slot.app.url);
                 }
             }
             Action::ZoomIn => self.zoom(|z| z + 0.5),
             Action::ZoomOut => self.zoom(|z| z - 0.5),
             Action::ZoomReset => self.zoom(|_| 0.0),
+            Action::Find if self.current().is_none() => {}
             Action::Find => {
                 self.find.get_or_insert_default();
                 self.page_focused = false;
@@ -344,10 +527,11 @@ impl Dock {
     }
 
     fn zoom(&mut self, change: impl Fn(f64) -> f64) {
-        let id = self.current().app.id.clone();
+        let Some(i) = self.active else { return };
+        let id = self.slots[i].app.id.clone();
         let level = self.store.state.zoom.entry(id).or_default();
         *level = change(*level).clamp(-5.0, 6.0);
-        self.apply_zoom(self.active);
+        self.apply_zoom(i);
         self.touch();
     }
 
@@ -371,17 +555,21 @@ impl Dock {
     }
 
     fn after_answer(&mut self) {
-        self.was_asking = self.current().is_asking();
+        self.was_asking = self.is_asking();
         self.page_focused = self.find.is_none();
         self.sync_focus();
     }
 
     /// Opens a link from outside in the app it belongs to.
     fn open_link(&mut self, raw: &str) -> Task {
-        let list: Vec<App> = self.slots.iter().map(|s| s.app.clone()).collect();
+        // The profile in front comes first.
+        let mut order: Vec<usize> = (0..self.slots.len()).collect();
+        order.sort_by_key(|i| self.slots[*i].profile != self.store.state.profile);
+        let list: Vec<App> = order.iter().map(|i| self.slots[*i].app.clone()).collect();
         let Some((i, url)) = links::external(raw, &list) else {
             return self.show_notice("None of your apps can open that link.".into());
         };
+        let i = order[i];
         let slot = &mut self.slots[i];
         let mut told = Task::none();
         if slot.media.any() {
@@ -414,6 +602,9 @@ impl Dock {
         if let (Some((width, height)), false) = (self.window_size, self.core.window.is_maximized) {
             (self.store.state.width, self.store.state.height) = (width, height);
         }
+        if std::mem::take(&mut self.profiles_changed) {
+            self.store.save_profiles();
+        }
         self.store.save();
     }
 
@@ -421,8 +612,12 @@ impl Dock {
     pub fn describe(&self) -> String {
         let v = self.view();
         format!(
-            "active={} size={:?} keyboard={} find={:?}/{:?} dialog={:?} notice={:?} asking={:?} loaded={:?}",
-            self.current().app.id,
+            "profile={} active={:?} settings={} title={:?} media={:?} size={:?} keyboard={} find={:?}/{:?} dialog={:?} notice={:?} asking={:?} loaded={:?}",
+            self.store.state.profile,
+            self.current().map(|s| &s.app.id),
+            self.settings.is_some(),
+            self.title(),
+            self.slots.iter().filter(|s| s.media.any()).map(|s| (self.full_name(s), s.media)).collect::<Vec<_>>(),
             self.page_size,
             self.page_has_keyboard(),
             self.find,
@@ -430,7 +625,7 @@ impl Dock {
             v.and_then(WebView::dialog),
             self.notice,
             self.slots.iter().map(Slot::is_asking).collect::<Vec<_>>(),
-            self.slots.iter().map(|s| s.view.is_some()).collect::<Vec<_>>(),
+            self.slots.iter().filter(|s| s.view.is_some()).map(|s| &s.app.id).collect::<Vec<_>>(),
         )
     }
 
@@ -474,20 +669,6 @@ impl Application for Dock {
 
     fn init(core: Core, flags: Flags) -> (Self, Task) {
         let Flags { root, store, link } = flags;
-        let slots: Vec<Slot> = store
-            .apps
-            .iter()
-            .map(|app| Slot {
-                app: app.clone(),
-                view: None,
-                wanted: !app.on_demand,
-                link: None,
-                ready: false,
-                media: MediaUse::default(),
-                share: None,
-            })
-            .collect();
-        let active = slots.iter().position(|s| s.app.id == store.state.active).unwrap_or(0);
         let maximized = store.state.maximized;
         let mut dock = Self {
             core,
@@ -495,8 +676,10 @@ impl Application for Dock {
             notice: store.problem.clone(),
             notices: 0,
             store,
-            slots,
-            active,
+            slots: Vec::new(),
+            active: None,
+            settings: None,
+            allowed: Rc::default(),
             page_focused: true,
             window_focused: true,
             os_scale: None,
@@ -508,8 +691,10 @@ impl Application for Dock {
             answer_id: widget::Id::unique(),
             was_asking: false,
             changed: None,
+            profiles_changed: false,
         };
-        let mut tasks = vec![dock.activate(active)];
+        dock.sync_profiles();
+        let mut tasks = vec![dock.show_page()];
         if let Some(id) = dock.core.main_window_id() {
             tasks.push(window::scale_factor(id).map(|f| Message::OsScale(f).into()));
             if maximized {
@@ -562,18 +747,32 @@ impl Application for Dock {
                 }
             }
             Message::Activate(i) => return self.activate(i),
+            Message::Profile(i) => {
+                if let Some(id) = self.store.profiles.get(i).map(|p| p.id.clone()) {
+                    return self.switch_profile(&id);
+                }
+            }
+            Message::ToggleSettings => return self.toggle_settings(),
+            Message::Settings(change) => return settings::update(self, change),
             Message::Shortcut(action) => return self.shortcut(action),
             Message::Escape => {
-                if self.current().share.is_some() {
+                if let Some(page) = &mut self.settings {
+                    if page.deleting {
+                        page.deleting = false;
+                        return Task::none();
+                    }
+                    return self.toggle_settings();
+                }
+                if self.current().is_some_and(|s| s.share.is_some()) {
                     return self.update(Message::Share(None));
-                } else if self.current().is_asking() {
+                } else if self.is_asking() {
                     self.answer_dialog(false);
                 } else if !self.page_focused {
                     self.close_find();
                 }
             }
             Message::Enter => {
-                if self.current().share.is_none() && self.current().is_asking() {
+                if self.is_asking() && self.current().is_some_and(|s| s.share.is_none()) {
                     self.answer_dialog(true);
                 }
             }
@@ -603,18 +802,20 @@ impl Application for Dock {
             Message::Answer(text) => self.answer = text,
             Message::DialogDone(ok) => self.answer_dialog(ok),
             Message::Share(kind) => {
-                let slot = &mut self.slots[self.active];
-                if let (Some(id), Some(v)) = (slot.share.take(), &slot.view) {
+                if let Some(slot) = self.active.and_then(|i| self.slots.get_mut(i))
+                    && let (Some(id), Some(v)) = (slot.share.take(), &slot.view)
+                {
                     v.share_chosen(&id, kind);
                 }
                 self.after_answer();
             }
             Message::NotificationClicked { app, id } => {
-                if let Some(v) = &self.slots[app].view {
+                let Some(i) = self.slots.iter().position(|s| s.app.id == app) else { return Task::none() };
+                if let Some(v) = &self.slots[i].view {
                     v.notification_clicked(&id);
                 }
                 let raise = self.core.main_window_id().map_or_else(Task::none, window::gain_focus);
-                return Task::batch([self.activate(app), raise]);
+                return Task::batch([self.activate(i), raise]);
             }
             Message::DismissNotice => self.notice = None,
             Message::NoticeOver(n) => {
@@ -686,7 +887,7 @@ fn command(program: &str) -> tokio::process::Command {
     command
 }
 
-async fn open_in_browser(url: String) {
+pub async fn open_in_browser(url: String) {
     if let Err(e) = command("xdg-open").arg(&url).status().await {
         tracing::warn!("[link] xdg-open: {e}");
     }

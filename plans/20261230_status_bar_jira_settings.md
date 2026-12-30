@@ -1,6 +1,6 @@
 # Status bar, profiles, Jira and a first settings page
 
-Status: approved by Kirk on 30 Dec 2026; being built.
+Status: built on 30 Dec 2026; Kirk's hand checks are still to do.
 
 ## Context
 The band below the page is empty and reserved for status indicators. Kirk wants it to become
@@ -108,3 +108,31 @@ carry on behind it. Changes apply at once and are saved with `cosmic-config`.
       `just check` and `just shell-check` pass. Automated runs stay signed out and use
       Chromium's fake camera and mic.
 - [ ] Kirk confirms by hand: a real Meet call, Jira sign-in, switching profiles, and how the bar and page look.
+
+## As built (30 Dec 2026)
+- **Screen sharing:** Chromium does report it as video. A page shim (`media_use.js`) watches the
+  page's own tracks to tell them apart. If it can't tell, for example for a share started inside
+  an embedded frame, the camera shows. Sharing has no indicator of its own.
+- **Calls:** an app using the mic, camera or screen can't be removed, have its media setting
+  changed, or have its profile deleted.
+- **Settings files:** `profiles`, `autostart`, `notifications`. `App.profile` is now `session`.
+- "Open at start-up" is called "Open with the profile", as that is when it happens.
+- Profiles, Jira and settings went in as one commit, as none can be used without the others.
+
+**Checked automatically:** `just check`, `just media-check` (new), `just shell-check`,
+`just clipboard-check`, `just camera-check`, and scripted runs of the real app against a local
+server: old app list turned into Work, a call carrying on behind settings and another profile,
+separate storage per profile, restart, and deletion.
+
+**A mistake to avoid:** some scripted runs got relative `XDG_*` folders, which are ignored, so
+they used Kirk's real folders. With `password-store=basic` that emptied the Slack and Google
+cookies. Scripts now refuse to start unless those folders are full paths in the temporary folder.
+
+## Check by hand
+- [ ] Sign in to Slack and Google again (see above); check WhatsApp is still linked.
+- [ ] A real Meet call: mic and camera show and clear, also from another app and with settings
+      open; sharing the screen with the camera off doesn't light the camera.
+- [ ] Add a Personal profile with Gmail on another account; switch, restart, both signed in.
+- [ ] Add Jira and sign in, including through Google if you use that; restart.
+- [ ] Notifications off for one app; click a notification from the other profile.
+- [ ] How the status bar, profile menu and settings page look, on light and dark themes.

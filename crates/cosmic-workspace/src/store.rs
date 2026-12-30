@@ -1,14 +1,17 @@
 //! Settings and saved state, both through `cosmic-config`.
 //!
-//! Settings are in `~/.config/cosmic/dev.kirkdiamond.CosmicWorkspace/v1/`: `apps` lists the web
-//! apps and `autostart` is `true` or `false`. Changes apply at the next start.
+//! Settings are in `~/.config/cosmic/dev.kirkdiamond.CosmicWorkspace/v1/`: `profiles` lists
+//! the profiles and their web apps, `autostart` and `notifications` are `true` or `false`.
+//! The settings page changes them; edits by hand apply at the next start. `apps` is the list
+//! from before profiles: it's read once, to make the first one, and then left alone.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cosmic::cosmic_config::{Config, ConfigGet, ConfigSet, Error};
 use dock_core::apps::{self, App};
-use serde::{Deserialize, Serialize};
+use dock_core::profiles::{self, Profile};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::APP_ID;
 
@@ -20,61 +23,161 @@ pub struct State {
     pub width: f32,
     pub height: f32,
     pub maximized: bool,
-    /// Id of the app in front.
+    /// Id of the profile in front.
+    pub profile: String,
+    /// Id of the app in front in each profile, by the profile's id.
+    pub fronts: BTreeMap<String, String>,
+    /// Id of the app in front, from before profiles.
+    #[serde(skip_serializing)]
     pub active: String,
     /// Chromium zoom level per app id; 0 is 100%.
     pub zoom: BTreeMap<String, f64>,
+    /// Sessions of deleted profiles, removed from disk at the next start.
+    pub deleted: Vec<String>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { width: 1400.0, height: 900.0, maximized: false, active: String::new(), zoom: BTreeMap::new() }
+        Self {
+            width: 1400.0,
+            height: 900.0,
+            maximized: false,
+            profile: String::new(),
+            fronts: BTreeMap::new(),
+            active: String::new(),
+            zoom: BTreeMap::new(),
+            deleted: Vec::new(),
+        }
     }
 }
 
 pub struct Store {
-    pub apps: Vec<App>,
+    /// Never empty.
+    pub profiles: Vec<Profile>,
+    pub autostart: bool,
+    /// Whether any app may show desktop notifications.
+    pub notifications: bool,
     pub state: State,
-    /// What's wrong with the settings, to show the user.
+    /// What's wrong with the settings, to show the user. They aren't written until it's
+    /// fixed, so nothing in the file is lost.
     pub problem: Option<String>,
     saved: State,
+    settings: Option<Config>,
     state_file: Option<Config>,
+}
+
+/// `None` if the setting isn't there.
+fn read<T: DeserializeOwned>(config: &Config, key: &str) -> Result<Option<T>, String> {
+    match config.get(key) {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::NotFound | Error::NoConfigDirectory) => Ok(None),
+        Err(Error::GetKey(_, e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{key}: {e}")),
+    }
+}
+
+/// The profiles in the settings, and whether they still have to be written there.
+fn load(config: &Config) -> Result<(Vec<Profile>, bool), String> {
+    if let Some(found) = read::<Vec<Profile>>(config, "profiles")? {
+        let problems = profiles::problems(&found);
+        return if problems.is_empty() { Ok((found, false)) } else { Err(problems.join("; ")) };
+    }
+    let Some(old) = read::<Vec<App>>(config, "apps")? else { return Ok((fresh(), true)) };
+    let problems = apps::problems(&old);
+    if problems.is_empty() { Ok((vec![Profile::first(old)], true)) } else { Err(problems.join("; ")) }
+}
+
+fn fresh() -> Vec<Profile> {
+    vec![Profile::first(apps::defaults())]
 }
 
 impl Store {
     pub fn open() -> Self {
-        let mut problem = None;
-        let mut list = apps::defaults();
-        match Config::new(APP_ID, VERSION) {
-            Ok(config) => {
-                match config.get::<Vec<App>>("apps") {
-                    Ok(found) => match apps::problems(&found).as_slice() {
-                        [] => list = found,
-                        problems => problem = Some(problems.join("; ")),
-                    },
-                    // First run: write the list out so there's something to edit.
-                    Err(Error::NotFound | Error::NoConfigDirectory) => {
-                        if let Err(e) = config.set("apps", &list) {
-                            tracing::warn!("[config] couldn't write the app list: {e}");
-                        }
-                    }
-                    Err(Error::GetKey(_, e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                        let _ = config.set("apps", &list);
-                    }
-                    Err(e) => problem = Some(e.to_string()),
-                }
-                sync_autostart(config.get("autostart").unwrap_or(false));
-            }
-            Err(e) => problem = Some(e.to_string()),
-        }
-        let problem = problem.map(|p| format!("The app list has a mistake, so CosmicWorkspace is using its defaults: {p}"));
+        let settings = Config::new(APP_ID, VERSION).map_err(|e| e.to_string());
+        let loaded = settings.as_ref().map_err(Clone::clone).and_then(load);
+        let (profiles, new, problem) = match loaded {
+            Ok((profiles, new)) => (profiles, new, None),
+            Err(e) => (fresh(), false, Some(format!("The settings file has a mistake, so CosmicWorkspace is using its defaults: {e}"))),
+        };
         if let Some(p) = &problem {
             tracing::warn!("[config] {p}");
         }
+        let settings = settings.ok();
+        let flag = |key, default| settings.as_ref().and_then(|c| c.get(key).ok()).unwrap_or(default);
+        let (autostart, notifications) = (flag("autostart", false), flag("notifications", true));
+        sync_autostart(autostart);
 
         let state_file = Config::new_state(APP_ID, VERSION).ok();
-        let state: State = state_file.as_ref().and_then(|c| c.get("shell").ok()).unwrap_or_default();
-        Self { apps: list, saved: state.clone(), state, problem, state_file }
+        let mut state: State = state_file.as_ref().and_then(|c| c.get("shell").ok()).unwrap_or_default();
+        let saved = state.clone();
+        if !profiles.iter().any(|p| p.id == state.profile) {
+            state.profile = profiles[0].id.clone();
+        }
+        if !state.active.is_empty() {
+            state.fronts.entry(profiles[0].id.clone()).or_insert(std::mem::take(&mut state.active));
+        }
+        let store = Self { profiles, autostart, notifications, state, problem, saved, settings, state_file };
+        if new {
+            store.save_profiles();
+        }
+        store
+    }
+
+    pub fn editable(&self) -> bool {
+        self.problem.is_none()
+    }
+
+    pub fn profile(&self, id: &str) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    fn set<T: Serialize>(&self, key: &str, value: T) {
+        if let Some(config) = self.settings.as_ref().filter(|_| self.editable())
+            && let Err(e) = config.set(key, value)
+        {
+            tracing::warn!("[config] couldn't save {key}: {e}");
+        }
+    }
+
+    pub fn save_profiles(&self) {
+        self.set("profiles", &self.profiles);
+    }
+
+    pub fn set_autostart(&mut self, on: bool) {
+        self.autostart = on;
+        self.set("autostart", on);
+        sync_autostart(on);
+    }
+
+    pub fn set_notifications(&mut self, on: bool) {
+        self.notifications = on;
+        self.set("notifications", on);
+    }
+
+    /// Where the settings are, to show in the file manager.
+    pub fn folder() -> Option<PathBuf> {
+        config_dir().map(|c| c.join("cosmic").join(APP_ID).join(format!("v{VERSION}")))
+    }
+
+    /// Removes the sign-ins of profiles deleted last time. Only before CEF starts, while
+    /// nothing uses them.
+    pub fn remove_deleted(&mut self, root: &Path) {
+        if self.state.deleted.is_empty() || !self.editable() {
+            return;
+        }
+        let gone = profiles::unused(&self.profiles, std::mem::take(&mut self.state.deleted));
+        for session in gone.into_iter().filter(|s| apps::is_slug(s)) {
+            let folder = session_folder(root, &session);
+            match std::fs::remove_dir_all(&folder) {
+                Ok(()) => tracing::info!("[profile] removed the sign-in {session}"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!("[profile] {}: {e}", folder.display());
+                    self.state.deleted.push(session);
+                }
+            }
+        }
+        self.save();
     }
 
     /// Writes the state if it changed.
@@ -91,15 +194,24 @@ impl Store {
     }
 }
 
+/// Chrome requires these to be directly inside the root folder.
+pub fn session_folder(root: &Path, session: &str) -> PathBuf {
+    root.join(format!("profile-{session}"))
+}
+
+fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".config")))
+}
+
+/// Whether this is the installed app, which autostart needs.
+pub fn is_installed() -> bool {
+    std::env::var_os("COSMIC_WORKSPACE_LAUNCHER").is_some()
+}
+
 /// Adds or removes the app's autostart entry. `COSMIC_WORKSPACE_LAUNCHER` is set by the installed
 /// launcher, which knows where CEF is; without it there's nothing safe to start.
 fn sync_autostart(enabled: bool) {
-    let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|h| h.join(".config")))
-    else {
-        return;
-    };
+    let Some(config) = config_dir() else { return };
     let file = config.join("autostart").join(format!("{APP_ID}.desktop"));
     let result = match (enabled, std::env::var("COSMIC_WORKSPACE_LAUNCHER")) {
         (false, _) if !file.exists() => Ok(()),

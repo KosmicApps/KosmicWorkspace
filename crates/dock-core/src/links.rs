@@ -12,6 +12,7 @@ const SIGN_IN_HOSTS: &[&str] = &[
     "*.google.com/accounts",
     "myaccount.google.com",
     "gds.google.com",
+    "id.atlassian.com",
 ];
 
 /// Matches `host` or `*.host` (subdomains only), optionally followed by a path

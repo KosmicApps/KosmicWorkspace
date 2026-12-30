@@ -7,6 +7,7 @@
 mod instance;
 #[cfg(feature = "script")]
 mod script;
+mod settings;
 mod shell;
 mod store;
 mod view;
@@ -33,6 +34,11 @@ fn main() -> ExitCode {
     let link = std::env::args().skip(1).find(|a| !a.starts_with('-'));
 
     let Some(root) = data_dir() else { return fail("couldn't find the home folder") };
+    // Scripted runs change settings and load stand-in pages: never on someone's real folders.
+    #[cfg(feature = "script")]
+    if !helper && std::env::var_os("COSMIC_WORKSPACE_SCRIPT").is_some() && !script::is_isolated() {
+        return fail("scripts need XDG_CONFIG_HOME, XDG_DATA_HOME and XDG_STATE_HOME set to full paths in a temporary folder");
+    }
     // Two copies can't share the profiles, so settle who runs before CEF starts.
     let _lock = if helper {
         None
@@ -43,6 +49,12 @@ fn main() -> ExitCode {
             Err(e) => return fail(&e),
         }
     };
+
+    let store = (!helper).then(|| {
+        let mut store = store::Store::open();
+        store.remove_deleted(&root);
+        store
+    });
 
     let switches: Vec<String> = std::env::var("COSMIC_WORKSPACE_CEF_FLAGS")
         .unwrap_or_default()
@@ -60,7 +72,7 @@ fn main() -> ExitCode {
         Err(e) => return fail(&e),
     }
 
-    let store = store::Store::open();
+    let Some(store) = store else { return fail("a helper process didn't finish") };
     let size = Size::new(store.state.width, store.state.height);
     let settings = Settings::default().size(size).size_limits(cosmic::iced::Limits::NONE.min_width(480.0).min_height(360.0));
     let result = cosmic::app::run_single_instance::<shell::Dock>(settings, shell::Flags { root, store, link });
