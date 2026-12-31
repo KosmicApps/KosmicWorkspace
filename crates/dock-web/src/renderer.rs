@@ -16,11 +16,38 @@ pub(crate) const MSG_MEDIA: &str = "dock.media";
 /// nothing to clear it.
 pub(crate) const MSG_BADGE: &str = "dock.badge";
 
+/// Process message sent when a frame starts or stops playing sound or a call.
+/// Arguments: "1" for sound, "1" for a call.
+pub(crate) const MSG_BUSY: &str = "dock.busy";
+
 const NOTIFICATION_SHIM: &str = include_str!("shims/notification.js");
 const BRAND_SHIM: &str = include_str!("shims/brand.js");
 const DISPLAY_MEDIA_SHIM: &str = include_str!("shims/display_media.js");
 const BADGE_SHIM: &str = include_str!("shims/badge.js");
 const MEDIA_USE_SHIM: &str = include_str!("shims/media_use.js");
+const BUSY_SHIM: &str = include_str!("shims/busy.js");
+
+type Native = (&'static str, &'static str, usize);
+type Shim = (&'static str, &'static str);
+
+/// For every frame: functions as (name, message, arguments), and scripts as (file, source).
+const EVERY_FRAME: (&[Native], &[Shim]) = (&[("__dockBusy", MSG_BUSY, 2)], &[("busy.js", BUSY_SHIM)]);
+/// For the top frame only, like Dock's preload.
+const TOP_FRAME: (&[Native], &[Shim]) = (
+    &[
+        ("__dockNotify", MSG_NOTIFY, 5),
+        ("__dockShare", MSG_SHARE, 1),
+        ("__dockMedia", MSG_MEDIA, 2),
+        ("__dockBadge", MSG_BADGE, 1),
+    ],
+    &[
+        ("notification.js", NOTIFICATION_SHIM),
+        ("brand.js", BRAND_SHIM),
+        ("display_media.js", DISPLAY_MEDIA_SHIM),
+        ("media_use.js", MEDIA_USE_SHIM),
+        ("badge.js", BADGE_SHIM),
+    ],
+);
 
 pub(crate) fn app(extra_switches: Vec<String>, verbose: bool) -> cef::App {
     DockApp::new(extra_switches, verbose)
@@ -110,19 +137,12 @@ wrap_render_process_handler! {
             frame: Option<&mut Frame>,
             context: Option<&mut V8Context>,
         ) {
-            // Top frame only, like Dock's preload.
-            if frame.is_none_or(|f| f.is_main() != 1) {
-                return;
-            }
+            let Some(frame) = frame else { return };
             let Some(context) = context else { return };
             let Some(global) = context.global() else { return };
+            let top: &[_] = if frame.is_main() == 1 { &[EVERY_FRAME, TOP_FRAME] } else { &[EVERY_FRAME] };
 
-            for (name, message, args) in [
-                ("__dockNotify", MSG_NOTIFY, 5),
-                ("__dockShare", MSG_SHARE, 1),
-                ("__dockMedia", MSG_MEDIA, 2),
-                ("__dockBadge", MSG_BADGE, 1),
-            ] {
+            for &(name, message, args) in top.iter().flat_map(|(natives, _)| *natives) {
                 let mut handler = ForwardHandler::new(message, args);
                 let name = CefString::from(name);
                 let installed = v8_value_create_function(Some(&name), Some(&mut handler)).map(|mut func| {
@@ -132,13 +152,7 @@ wrap_render_process_handler! {
                     eprintln!("dock-web: could not install {name}");
                 }
             }
-            for (file, source) in [
-                ("notification.js", NOTIFICATION_SHIM),
-                ("brand.js", BRAND_SHIM),
-                ("display_media.js", DISPLAY_MEDIA_SHIM),
-                ("media_use.js", MEDIA_USE_SHIM),
-                ("badge.js", BADGE_SHIM),
-            ] {
+            for &(file, source) in top.iter().flat_map(|(_, shims)| *shims) {
                 let mut exception = None;
                 let ok = context.eval(
                     Some(&CefString::from(source)),

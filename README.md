@@ -16,6 +16,9 @@ native window, with an icon for each down the side. It's built in Rust with
 - **Profiles:** Work and Personal, for example, each with its own services and sign-ins.
 - **Links go where they belong:** a Jira ticket in a Slack message opens in Jira, in the same window.
   Everything else opens in your browser.
+- **Sleep** frees the memory of an app you aren't using, from its right-click menu or the status bar.
+  Apps can also go to sleep by themselves after 3 minutes in the background. A sleeping app can't
+  notify you, and a click wakes it where you left it.
 - **Know when you're live:** the status bar shows which app is using your camera, microphone or screen.
 - **Calls and screen sharing** work through COSMIC's own picker.
 - **Light or dark** along with your desktop, for websites that follow it.

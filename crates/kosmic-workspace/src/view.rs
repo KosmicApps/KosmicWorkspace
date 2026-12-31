@@ -53,7 +53,13 @@ fn status_bar(dock: &Dock) -> Element<'_, Message> {
     let cog = button::icon(icon::from_name("emblem-system-symbolic"))
         .selected(dock.settings.is_some())
         .on_press(Message::ToggleSettings);
-    let mut bar = widget::row::with_capacity(dock.slots.len() + 3)
+    // For the app in front.
+    let app = dock.active.filter(|_| dock.settings.is_none()).and_then(|i| Some((i, dock.slots.get(i)?)));
+    let home = button::icon(icon::from_name("go-home-symbolic"))
+        .on_press_maybe(app.filter(|(_, s)| s.can_go_home()).map(|(i, _)| Message::GoHome(i)));
+    let sleep = button::icon(icon::from_name("weather-clear-night-symbolic"))
+        .on_press_maybe(app.filter(|(_, s)| s.can_sleep()).map(|(i, _)| Message::Sleep(i)));
+    let mut bar = widget::row::with_capacity(dock.slots.len() + 5)
         .spacing(4)
         .align_y(Alignment::Center)
         .push((names.len() > 1).then(|| dropdown(names, profile, Message::Profile)));
@@ -73,6 +79,8 @@ fn status_bar(dock: &Dock) -> Element<'_, Message> {
             all => Some(format!("Downloading {} files", all.len())),
         }.map(|t| container(text::body(t)).padding([0, 10])))
         .push(widget::space::horizontal())
+        .push(tooltip(home, text::body(HOME), tooltip::Position::Top))
+        .push(tooltip(sleep, text::body(SLEEP), tooltip::Position::Top))
         .push(tooltip(cog, text::body("Settings"), tooltip::Position::Top));
     container(bar)
         .padding([0, GAP, 0, 0])
@@ -116,13 +124,22 @@ fn bar_height(maximized: bool) -> u16 {
 
 /// What's in an icon's right-click menu.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct GoHome(usize);
+enum IconMenu {
+    GoHome(usize),
+    Sleep(usize),
+}
 
-impl menu::Action for GoHome {
+const HOME: &str = "Go to home page";
+const SLEEP: &str = "Sleep";
+
+impl menu::Action for IconMenu {
     type Message = Message;
 
     fn message(&self) -> Message {
-        Message::GoHome(self.0)
+        match *self {
+            Self::GoHome(i) => Message::GoHome(i),
+            Self::Sleep(i) => Message::Sleep(i),
+        }
     }
 }
 
@@ -151,17 +168,19 @@ fn app_button(n: usize, i: usize, slot: &Slot, active: bool) -> Element<'_, Mess
         widget::space::horizontal().width(4.0).into()
     };
     let mut tip = if n < 9 { format!("{} (Ctrl+{})", slot.app.name, n + 1) } else { slot.app.name.clone() };
+    if slot.asleep {
+        tip.push_str(", asleep");
+    }
     match slot.unread() {
         Unread::None => {}
         Unread::Some => tip.push_str(", unread"),
         Unread::Count(n) => tip.push_str(&format!(", {n} unread")),
     }
-    // During a call it would hang up.
-    let label = "Go to home page";
-    let home = if slot.media.any() { menu::Item::ButtonDisabled(label, None, GoHome(i)) } else { menu::Item::Button(label, None, GoHome(i)) };
-    let keys = active.then(|| (KeyBind { modifiers: vec![Modifier::Alt], key: Key::Named(Named::Home) }, GoHome(i)));
+    let item = |label, action, enabled| if enabled { menu::Item::Button(label, None, action) } else { menu::Item::ButtonDisabled(label, None, action) };
+    let items = vec![item(HOME, IconMenu::GoHome(i), slot.can_go_home()), item(SLEEP, IconMenu::Sleep(i), slot.can_sleep())];
+    let keys = active.then(|| (KeyBind { modifiers: vec![Modifier::Alt], key: Key::Named(Named::Home) }, IconMenu::GoHome(i)));
     let button = tooltip(button, text::body(tip), tooltip::Position::Right);
-    let button = widget::context_menu(button, Some(menu::items(&keys.into_iter().collect(), vec![home])));
+    let button = widget::context_menu(button, Some(menu::items(&keys.into_iter().collect(), items)));
     widget::row::with_capacity(3)
         .width(SIDEBAR)
         .align_y(Alignment::Center)
@@ -282,6 +301,17 @@ fn empty(dock: &Dock) -> Element<'_, Message> {
     stack![card].push(dock.notice.as_ref().map(|n| notice(n))).width(Length::Fill).height(Length::Fill).into()
 }
 
+/// What an app that was put to sleep shows until it's woken.
+fn asleep<'a>(dock: &Dock, slot: &'a Slot) -> Element<'a, Message> {
+    widget::column::with_capacity(3)
+        .spacing(16)
+        .align_x(Alignment::Center)
+        .push(tile(&slot.app, slot.icon.as_ref(), 0.5))
+        .push(text::title4(format!("{} is asleep", slot.app.name)))
+        .push(button::suggested("Wake").on_press_maybe(dock.active.map(Message::Activate)))
+        .into()
+}
+
 fn page<'a>(dock: &'a Dock, slot: &'a Slot) -> Element<'a, Message> {
     let view = slot.view.as_ref();
     let radius = page_radius();
@@ -291,6 +321,10 @@ fn page<'a>(dock: &'a Dock, slot: &'a Slot) -> Element<'a, Message> {
         .focused(dock.page_has_keyboard())
         .reserve_keys(is_shortcut);
 
+    if slot.asleep {
+        let card = container(asleep(dock, slot)).center(Length::Fill).class(rounded(radius, |t| t.cosmic().primary(false).base.into()));
+        return stack![card].push(dock.notice.as_ref().map(|n| notice(n))).width(Length::Fill).height(Length::Fill).into();
+    }
     let painted = view.is_some_and(|v| v.frames_painted() > 0);
     let loading = (!painted).then(|| {
         container(text::body(format!("Opening {}…", slot.app.name)))
@@ -485,11 +519,14 @@ mod tests {
     }
 
     #[test]
-    fn right_clicking_an_icon_offers_the_home_page() {
+    fn right_clicking_an_icon_offers_the_home_page_and_sleep() {
         let mut slot = Slot::new(Service::Drive.app("").unwrap(), "work".into());
         let item = Point::new(100.0, 45.0);
         let asked = right_click(&slot, item);
         assert!(matches!(asked.as_slice(), [Message::GoHome(3)]), "{asked:?}");
+        // There's no page to close, so it's there but does nothing.
+        assert!(!slot.can_sleep());
+        assert!(right_click(&slot, Point::new(100.0, 80.0)).is_empty());
         assert!(right_click(&slot, Point::new(500.0, 350.0)).is_empty(), "clicking elsewhere closes it");
         slot.media.mic = true;
         assert!(right_click(&slot, item).is_empty(), "not during a call");

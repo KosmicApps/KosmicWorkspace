@@ -88,6 +88,23 @@ impl MediaUse {
     }
 }
 
+/// What a page is doing that shouldn't be cut short, besides what [`MediaUse`] says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Busy {
+    pub sound: bool,
+    /// A call, even with the microphone and camera off.
+    pub call: bool,
+}
+
+/// How a page is asked to close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Close {
+    /// If it has unsaved changes, the user is asked, as when leaving it.
+    Asking,
+    /// If it has unsaved changes it stays, and nobody is asked.
+    Quietly,
+}
+
 /// Where [`MediaUse`] comes from.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct MediaSources {
@@ -234,6 +251,10 @@ pub(crate) struct Shared {
     /// The browser is gone, e.g. because the page closed its window.
     pub closed: bool,
     pub media: MediaSources,
+    /// The frames that are busy, by CEF's id. Some may be gone.
+    pub busy: HashMap<String, Busy>,
+    /// Asked to close, and hasn't yet.
+    pub closing: Option<Close>,
     pub dialog: Option<(PageDialog, JsdialogCallback)>,
     pub find: Option<FindResult>,
     /// A search that hasn't selected its first match yet, and its direction.
@@ -323,6 +344,8 @@ impl WebView {
             popup_state: None,
             closed: false,
             media: MediaSources::default(),
+            busy: HashMap::new(),
+            closing: None,
             dialog: None,
             find: None,
             find_first: None,
@@ -392,6 +415,8 @@ impl WebView {
                 popup_state: None,
                 closed: false,
                 media: MediaSources::default(),
+                busy: HashMap::new(),
+                closing: None,
                 dialog: None,
                 find: None,
                 find_first: None,
@@ -578,7 +603,14 @@ impl WebView {
 
     /// `text` is the answer to a `prompt()`.
     pub fn answer_dialog(&self, ok: bool, text: Option<&str>) {
-        let dialog = self.shared.borrow_mut().dialog.take();
+        let dialog = {
+            let mut s = self.shared.borrow_mut();
+            let dialog = s.dialog.take();
+            if !ok && matches!(&dialog, Some((d, _)) if matches!(d.kind, DialogKind::Leave { .. })) {
+                s.closing = None;
+            }
+            dialog
+        };
         if let Some((_, callback)) = dialog {
             callback.cont(ok as _, text.map(CefString::from).as_ref());
         }
@@ -636,6 +668,39 @@ impl WebView {
             None => "",
         };
         self.execute_js(&format!("window.__dockShareChosen && window.__dockShareChosen({id}, '{kind}')"));
+    }
+
+    /// What its page is doing, embedded ones included.
+    pub fn busy(&self) -> Busy {
+        let frames = self.shared.borrow().busy.clone();
+        let Some(browser) = self.browser().filter(|_| !frames.is_empty()) else { return Busy::default() };
+        let mut all = Busy::default();
+        for (id, busy) in frames {
+            // A frame that was taken out doesn't say it stopped.
+            if browser.frame_by_identifier(Some(&CefString::from(id.as_str()))).is_some() {
+                all = Busy { sound: all.sound || busy.sound, call: all.call || busy.call };
+            } else {
+                self.shared.borrow_mut().busy.remove(&id);
+            }
+        }
+        all
+    }
+
+    pub fn is_downloading(&self) -> bool {
+        !self.shared.borrow().downloads.is_empty()
+    }
+
+    /// Closes the page unless it has unsaved changes. It [`is_closing`](Self::is_closing) until
+    /// it [`is_closed`](Self::is_closed), or stays. Dropping the view closes it regardless.
+    pub fn ask_to_close(&self, how: Close) {
+        if let Some(host) = self.host() {
+            self.shared.borrow_mut().closing = Some(how);
+            host.close_browser(0);
+        }
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.shared.borrow().closing.is_some()
     }
 
     pub fn close(&self) {

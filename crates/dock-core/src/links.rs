@@ -127,7 +127,7 @@ fn owner<'a>(url: &Url, app: &App, others: impl IntoIterator<Item = &'a App>) ->
     best
 }
 
-fn is_sign_in(url: &Url) -> bool {
+pub(crate) fn is_sign_in(url: &Url) -> bool {
     matches_any(url, SIGN_IN_HOSTS)
 }
 

@@ -15,8 +15,9 @@ use cosmic::{Application, ApplicationExt, Element};
 use dock_core::apps::{self, App};
 use dock_core::links::{self, Route};
 use dock_core::shortcuts::{self, Action, Mods};
+use dock_core::sleep::{self, Doing, Idle};
 use dock_core::unread::{self, Unread};
-use dock_web::{DialogKind, Download, DownloadState, InputEvent, MediaUse, Navigation, Options, ShareKind, WebEvent, WebView, engine};
+use dock_web::{Close, DialogKind, Download, DownloadState, InputEvent, MediaUse, Navigation, Options, ShareKind, WebEvent, WebView, engine};
 
 use crate::downloads::{self, Saving};
 use crate::icons;
@@ -28,6 +29,10 @@ use crate::store::{self, Store};
 /// How long a passing notice stays up.
 const NOTICE: Duration = Duration::from_secs(8);
 const SAVE_DELAY: Duration = Duration::from_secs(1);
+/// How often to look for apps to put to sleep.
+const SLEEP_CHECK: Duration = Duration::from_secs(1);
+/// How long a page that's put to sleep by hand has to answer. One that hangs is closed then.
+const CLOSE_PATIENCE: Duration = Duration::from_secs(5);
 
 type Task = cosmic::Task<cosmic::Action<Message>>;
 
@@ -54,6 +59,8 @@ pub enum Message {
     Activate(usize),
     /// Bring the app at this place back to its first page.
     GoHome(usize),
+    /// Close the page of the app at this place until it's used again.
+    Sleep(usize),
     /// The profile at this position in the settings.
     Profile(usize),
     ToggleSettings,
@@ -115,6 +122,11 @@ pub struct Slot {
     /// The website's own icon, and how wide the one from this page is.
     pub icon: Option<image::Handle>,
     icon_width: u32,
+    /// Put to sleep, and not used since.
+    pub asleep: bool,
+    /// Going to sleep, once its page agrees, since this moment.
+    closing: Option<(Close, Instant)>,
+    idle: Idle,
 }
 
 impl Slot {
@@ -136,7 +148,34 @@ impl Slot {
             badge: Unread::None,
             icon: None,
             icon_width: 0,
+            asleep: false,
+            closing: None,
+            idle: Idle::new(Instant::now()),
         }
+    }
+
+    fn views(&self) -> impl Iterator<Item = &WebView> {
+        [&self.view, &self.popup].into_iter().flatten()
+    }
+
+    /// In a call, as far as we can tell, even with the microphone and camera off.
+    fn in_call(&self) -> bool {
+        self.media.any() || self.views().any(|v| v.busy().call)
+    }
+
+    /// Whether it can be put to sleep by hand.
+    pub fn can_sleep(&self) -> bool {
+        self.view.is_some() && !self.is_asking() && !self.in_call() && !self.views().any(WebView::is_downloading)
+    }
+
+    /// Whether it's doing something that keeps it from going to sleep by itself.
+    fn is_busy(&self) -> bool {
+        self.popup.is_some() || !self.can_sleep() || self.views().any(|v| v.busy().sound)
+    }
+
+    /// Whether "Go to home page" would work. During a call it would hang up.
+    pub fn can_go_home(&self) -> bool {
+        !self.media.any() && !self.is_asking()
     }
 
     /// What to show on its icon.
@@ -165,6 +204,23 @@ impl Slot {
                 view.allow_site(&origin, self.app.media);
             }
         }
+    }
+
+    fn start_sleep(&mut self, how: Close) {
+        if let Some(view) = &self.view {
+            view.ask_to_close(how);
+            self.closing = Some((how, Instant::now()));
+        }
+    }
+
+    /// Lets go of its page. What only the page knew goes too.
+    fn fall_asleep(&mut self) {
+        (self.view, self.popup, self.share, self.closing) = (None, None, None, None);
+        (self.page_media, self.popup_media) = (MediaUse::default(), MediaUse::default());
+        self.media_changed();
+        (self.title, self.badge) = (Unread::None, Unread::None);
+        self.link = sleep::wake_on(&self.app, &self.address);
+        (self.wanted, self.ready, self.asleep) = (false, false, true);
     }
 
     /// Waiting for the user to answer something.
@@ -205,6 +261,7 @@ pub struct Dock {
     changed: Option<Instant>,
     /// The profiles have changes to save.
     profiles_changed: bool,
+    sleep_checked: Instant,
 }
 
 impl Dock {
@@ -274,6 +331,10 @@ impl Dock {
             let events = self.slots[i].view.as_ref().map(WebView::take_events).unwrap_or_default();
             tasks.extend(events.into_iter().map(|e| self.handle(i, e)));
             tasks.push(self.pump_popup(i));
+            tasks.push(self.pump_sleep(i));
+        }
+        if self.sleep_checked.elapsed() >= SLEEP_CHECK {
+            self.auto_sleep();
         }
         let asking = self.is_asking();
         if asking != self.was_asking {
@@ -340,6 +401,56 @@ impl Dock {
             self.page_focused = true;
             self.sync_focus();
         }
+    }
+
+    /// Puts apps to sleep that are set to and haven't been used for a while.
+    fn auto_sleep(&mut self) {
+        let now = Instant::now();
+        self.sleep_checked = now;
+        let after = sleep_after();
+        for (i, slot) in self.slots.iter_mut().enumerate().filter(|(_, s)| s.app.auto_sleep) {
+            let doing = Doing { in_front: Some(i) == self.active, busy: slot.is_busy() };
+            if slot.idle.is_over(&slot.app, doing, now, after) && slot.closing.is_none() {
+                slot.start_sleep(Close::Quietly);
+            }
+        }
+    }
+
+    /// Follows a page that was asked to close.
+    fn pump_sleep(&mut self, i: usize) -> Task {
+        let slot = &mut self.slots[i];
+        let (Some((how, since)), Some(view)) = (slot.closing, &slot.view) else { return Task::none() };
+        let hangs = how == Close::Asking && !view.has_dialog() && since.elapsed() > CLOSE_PATIENCE;
+        if view.is_closed() || hangs {
+            return self.fall_asleep(i, how);
+        }
+        if !view.is_closing() {
+            // It has unsaved changes, so it stays. Not asked again for a while.
+            slot.closing = None;
+            slot.idle.restart(Instant::now());
+        } else if view.has_dialog() && self.active != Some(i) {
+            // It has a question for the user.
+            return self.activate(i);
+        }
+        Task::none()
+    }
+
+    fn fall_asleep(&mut self, i: usize, how: Close) -> Task {
+        if Some(i) == self.active {
+            self.close_find();
+        }
+        let slot = &mut self.slots[i];
+        tracing::info!("[sleep] {} is asleep", slot.app.name);
+        slot.fall_asleep();
+        if Some(i) != self.active {
+            return Task::none();
+        }
+        // Brought to the front just as it was closing.
+        if how == Close::Quietly {
+            return self.activate(i);
+        }
+        let asking = self.is_asking();
+        self.asking_changed(asking)
     }
 
     /// Opens browsers one at a time, the active app's first.
@@ -590,8 +701,7 @@ impl Dock {
         let shown = self.activate(i);
         // A page that's waiting for an answer, or on a call, stays.
         if let Some(slot) = self.slots.get_mut(i)
-            && !slot.is_asking()
-            && !slot.media.any()
+            && slot.can_go_home()
         {
             slot.link = None;
             if slot.popup.is_some() {
@@ -615,11 +725,13 @@ impl Dock {
     /// Makes the app at `i` and its profile the current ones, without showing it.
     fn set_active(&mut self, i: usize) {
         let slot = &mut self.slots[i];
-        slot.wanted = true;
+        (slot.wanted, slot.asleep) = (true, false);
+        slot.idle.restart(Instant::now());
         let (profile, app) = (slot.profile.clone(), slot.app.id.clone());
         // The profile's other apps load the first time it comes to the front.
-        for other in self.slots.iter_mut().filter(|s| s.profile == profile && !s.app.on_demand) {
+        for other in self.slots.iter_mut().filter(|s| s.profile == profile && !s.app.on_demand && !s.asleep && !s.wanted) {
             other.wanted = true;
+            other.idle.restart(Instant::now());
         }
         self.active = Some(i);
         self.store.state.fronts.insert(profile.clone(), app);
@@ -760,7 +872,7 @@ impl Dock {
             Action::ZoomIn => self.zoom(|z| z + 0.5),
             Action::ZoomOut => self.zoom(|z| z - 0.5),
             Action::ZoomReset => self.zoom(|_| 0.0),
-            Action::Find if self.current().is_none() => {}
+            Action::Find if self.view().is_none() => {}
             Action::Find => {
                 self.find.get_or_insert_default();
                 self.page_focused = false;
@@ -851,7 +963,8 @@ impl Dock {
     pub fn describe(&self) -> String {
         let v = self.view();
         format!(
-            "unread={:?} elsewhere={:?} popup={:?} order={:?} saving={:?} profile={} active={:?} settings={} title={:?} media={:?} size={:?} keyboard={} find={:?}/{:?} dialog={:?} notice={:?} asking={:?} loaded={:?}",
+            "at={:?} unread={:?} elsewhere={:?} popup={:?} order={:?} saving={:?} profile={} active={:?} settings={} title={:?} media={:?} size={:?} keyboard={} find={:?}/{:?} dialog={:?} notice={:?} asking={:?} loaded={:?} asleep={:?}",
+            v.map(WebView::address),
             self.slots.iter().filter(|s| s.unread().any()).map(|s| (&s.app.id, s.unread())).collect::<Vec<_>>(),
             self.unread_elsewhere(),
             self.current().and_then(|s| s.popup.as_ref()).map(|p| (p.address(), p.size())),
@@ -870,6 +983,7 @@ impl Dock {
             self.notice,
             self.slots.iter().map(Slot::is_asking).collect::<Vec<_>>(),
             self.slots.iter().filter(|s| s.view.is_some()).map(|s| &s.app.id).collect::<Vec<_>>(),
+            self.slots.iter().filter(|s| s.asleep).map(|s| (&s.app.id, s.link.as_deref().unwrap_or("home"))).collect::<Vec<_>>(),
         )
     }
 
@@ -939,6 +1053,7 @@ impl Application for Dock {
             was_asking: false,
             changed: None,
             profiles_changed: false,
+            sleep_checked: Instant::now(),
         };
         dock.sync_profiles();
         let mut tasks = vec![dock.show_page()];
@@ -1012,6 +1127,11 @@ impl Application for Dock {
             Message::ShowFile(path) => return Task::perform(downloads::show(path), |()| Message::Nothing.into()),
             Message::Activate(i) => return self.activate(i),
             Message::GoHome(i) => return self.go_home(i),
+            Message::Sleep(i) => {
+                if let Some(slot) = self.slots.get_mut(i).filter(|s| s.can_sleep()) {
+                    slot.start_sleep(Close::Asking);
+                }
+            }
             Message::Profile(i) => {
                 if let Some(id) = self.store.profiles.get(i).map(|p| p.id.clone()) {
                     return self.switch_profile(&id);
@@ -1112,6 +1232,15 @@ impl Application for Dock {
     fn view(&self) -> Element<'_, Message> {
         crate::view::window(self)
     }
+}
+
+/// How long apps are left alone before they go to sleep. Scripted runs can shorten it.
+fn sleep_after() -> Duration {
+    #[cfg(feature = "script")]
+    if let Some(ms) = std::env::var("KOSMIC_WORKSPACE_SLEEP_AFTER").ok().and_then(|ms| ms.parse().ok()) {
+        return Duration::from_millis(ms);
+    }
+    sleep::AFTER
 }
 
 /// The apps of one profile, which may hand each other links.

@@ -35,6 +35,10 @@ pub enum Message2 {
     ClosePopup,
     /// "Go to home page" in this app's right-click menu.
     GoHome(usize),
+    /// "Sleep" in that menu.
+    Sleep(usize),
+    /// A click on this app's icon.
+    Open(usize),
     Enter,
     Type(String),
     ToggleSettings,
@@ -76,6 +80,8 @@ fn parse(s: &str) -> Option<(u64, Step)> {
         "state" => Step::State(rest),
         "escape" => Step::Send(Message2::Escape),
         "home" => Step::Send(Message2::GoHome(rest.parse().ok()?)),
+        "sleep" => Step::Send(Message2::Sleep(rest.parse().ok()?)),
+        "open" => Step::Send(Message2::Open(rest.parse().ok()?)),
         "scroll" => Step::Scroll(rest.parse().ok()?),
         "close-popup" => Step::Send(Message2::ClosePopup),
         "enter" => Step::Send(Message2::Enter),
@@ -126,6 +132,7 @@ fn change(s: &str) -> Option<Change> {
         "up" => Change::Move { app: rest.into(), up: true },
         "down" => Change::Move { app: rest.into(), up: false },
         "downloads" => Change::Downloads((!rest.is_empty()).then(|| rest.into())),
+        "sleep" => flag(Flag::AutoSleep)?,
         "unread" => flag(Flag::Unread)?,
         "media" => flag(Flag::Media)?,
         "start" => flag(Flag::AtStart)?,
@@ -151,6 +158,8 @@ pub fn run(dock: &mut Dock, step: Step) -> Task<cosmic::Action<Message>> {
             scrollable::snap_to(crate::settings::PAGE.clone(), to)
         }
         Step::Send(Message2::GoHome(i)) => dock.update(Message::GoHome(i)),
+        Step::Send(Message2::Sleep(i)) => dock.update(Message::Sleep(i)),
+        Step::Send(Message2::Open(i)) => dock.update(Message::Activate(i)),
         Step::Send(Message2::Enter) => dock.update(Message::Enter),
         Step::Send(Message2::ToggleSettings) => dock.update(Message::ToggleSettings),
         Step::Send(Message2::Profile(i)) => dock.update(Message::Profile(i)),
