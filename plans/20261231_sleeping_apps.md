@@ -75,3 +75,4 @@ A release, a choice of times, memory limits, a live memory view, a keyboard shor
 - "Go to home page" is now greyed out while a page waits for an answer. Before, it could be clicked and did nothing.
 - **Scripted runs:** `host-resolver-rules` can't be passed, as the app splits its Chromium flags at spaces. A local proxy works.
 - 2026-12-31: The maintainer did the checks by hand and found no problems.
+- 2026-12-31: Released as 0.2.1. All install tests passed, and it's on GitHub and `packages.kosmicapps.com`.
