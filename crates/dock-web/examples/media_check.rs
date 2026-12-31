@@ -6,7 +6,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use dock_web::{MediaUse, Options, WebEvent, WebView, engine};
+use dock_web::{Busy, MediaUse, Options, WebEvent, WebView, engine};
 
 /// `screen:-3:0` is Chromium's own fake screen, for its tests.
 const PAGE: &str = "<!doctype html><title>media</title><script>
@@ -14,7 +14,30 @@ const PAGE: &str = "<!doctype html><title>media</title><script>
   const tried = (p) => p.then(() => console.log('[check]ok'), (e) => console.log('[check]' + e));
   const screen_ = () => m.getUserMedia({audio: false, video: {mandatory: {chromeMediaSource: 'desktop', chromeMediaSourceId: 'screen:-3:0'}}});
   const stop = (s) => s.getTracks().forEach((t) => t.stop());
-  let mic, cam, scr, copy;
+  let mic, cam, scr, copy, a, b;
+  // A tenth of a second of silence.
+  const bytes = new Uint8Array(44 + 1600);
+  const put = (at, n, size) => { for (let i = 0; i < size; i++) bytes[at + i] = n >> (8 * i); };
+  const text = (at, s) => [...s].forEach((c, i) => { bytes[at + i] = c.charCodeAt(0); });
+  text(0, 'RIFF'); put(4, 1636, 4); text(8, 'WAVEfmt '); put(16, 16, 4); put(20, 1, 2); put(22, 1, 2);
+  put(24, 8000, 4); put(28, 16000, 4); put(32, 2, 2); put(34, 16, 2); text(36, 'data'); put(40, 1600, 4);
+  const sound = new Audio(URL.createObjectURL(new Blob([bytes], {type: 'audio/wav'})));
+  sound.loop = true;
+  const tone = `(() => { const c = new AudioContext(); const g = c.createGain(); g.gain.value = 0; g.connect(c.destination);
+    const o = c.createOscillator(); o.connect(g); o.start(); return o; })()`;
+  // Two ends of a call in one page, without a microphone or camera.
+  const call = async (media) => {
+    [a, b] = [new RTCPeerConnection(), new RTCPeerConnection()];
+    a.onicecandidate = (e) => b.addIceCandidate(e.candidate);
+    b.onicecandidate = (e) => a.addIceCandidate(e.candidate);
+    if (media) a.addTransceiver('audio', {direction: 'recvonly'}); else a.createDataChannel('x');
+    await a.setLocalDescription();
+    await b.setRemoteDescription(a.localDescription);
+    if (media) b.getTransceivers()[0].direction = 'sendonly';
+    await b.setLocalDescription();
+    await a.setRemoteDescription(b.localDescription);
+    while (a.connectionState !== 'connected') await new Promise((r) => setTimeout(r, 50));
+  };
   console.log('[check]ready');
 </script>";
 
@@ -77,6 +100,23 @@ impl Check {
         }
         self.failures += !ok as u32;
     }
+
+    /// Runs `js` and expects sound and a call to become `want`, and to stay so.
+    fn busy(&mut self, name: &str, js: &str, want: (bool, bool)) {
+        let want = Busy { sound: want.0, call: want.1 };
+        self.said = None;
+        self.view.execute_js(js);
+        let tried = js.contains("tried(");
+        self.until(6500, |c| c.view.busy() == want && (!tried || c.said.is_some()));
+        self.until(700, |_| false);
+        let said = self.said.as_deref().unwrap_or("ok");
+        let ok = self.view.busy() == want && ["ok", "ready"].contains(&said);
+        println!("{} {name}", if ok { "ok  " } else { "FAIL" });
+        if !ok {
+            println!("     {:?}, page: {said}", self.view.busy());
+        }
+        self.failures += !ok as u32;
+    }
 }
 
 fn main() {
@@ -84,7 +124,7 @@ fn main() {
     let config = engine::Config {
         dark: false,
         root_cache: root.clone(),
-        extra_switches: engine::default_switches(&["use-fake-device-for-media-stream".into()], false),
+        extra_switches: engine::default_switches(&["use-fake-device-for-media-stream".into(), "autoplay-policy=no-user-gesture-required".into(), "mute-audio".into()], false),
         verbose: std::env::var_os("KOSMIC_WORKSPACE_CEF_VERBOSE").is_some(),
     };
     match engine::start(&config) {
@@ -133,5 +173,25 @@ fn run(root: &Path) -> u32 {
     c.step("the share ends, the mic stays", "stop(scr)", "m");
     c.step("everything on", "tried(screen_().then(() => m.getUserMedia({video: true})))", "cms");
     c.step("leaving the page ends everything", "location.reload()", "");
+
+    let (quiet, sound, call) = ((false, false), (true, false), (false, true));
+    c.busy("a quiet page isn't busy", "", quiet);
+    c.busy("a player that isn't in the page counts", "tried(sound.play())", sound);
+    c.busy("not when muted", "sound.muted = true", quiet);
+    c.busy("but again after", "sound.muted = false", sound);
+    c.busy("until it's paused", "sound.pause()", quiet);
+    c.busy("one that starts by itself counts", "document.body.insertAdjacentHTML('beforeend', `<audio id=auto autoplay loop src='${sound.src}'></audio>`)", sound);
+    c.busy("until it's taken out", "auto.remove()", quiet);
+    c.busy("a silent audio context doesn't count", "tried(new AudioContext().resume())", quiet);
+    c.busy("a generated tone does", "window.o = eval(tone)", sound);
+    c.busy("until it stops", "o.stop()", quiet);
+    let frame = "document.body.append(Object.assign(document.createElement('iframe'), {id: 'inner', allow: 'autoplay', src: 'data:text/html,<script>' + encodeURIComponent('window.o = ' + tone) + '</script>'}))";
+    c.busy("so does an embedded page from elsewhere", &frame.replace("</script>", "<\\/script>"), sound);
+    c.busy("until it's gone", "inner.remove()", quiet);
+    c.busy("a call without microphone or camera counts", "tried(call(true))", call);
+    c.busy("until it's hung up", "a.close(); b.close()", quiet);
+    c.busy("a connection for data only doesn't", "tried(call(false))", quiet);
+    c.busy("sound at the end", "tried(sound.play())", sound);
+    c.busy("goes with the page", "location.reload()", quiet);
     c.failures
 }

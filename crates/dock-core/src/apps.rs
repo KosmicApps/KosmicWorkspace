@@ -31,6 +31,9 @@ pub struct App {
     /// Show how much is unread on its icon.
     #[serde(default = "yes")]
     pub unread: bool,
+    /// Close its page after a while in the background, to free memory.
+    #[serde(default)]
+    pub auto_sleep: bool,
     /// A website the user typed in, rather than one of [`Service::ALL`].
     #[serde(default)]
     pub custom: bool,
@@ -280,6 +283,7 @@ impl Service {
             on_demand: info.on_demand,
             notifications: true,
             unread: true,
+            auto_sleep: false,
             custom: false,
             color: info.color.into(),
         })
@@ -342,6 +346,7 @@ pub fn website(address: &str, name: &str) -> Option<App> {
         on_demand: false,
         notifications: true,
         unread: true,
+        auto_sleep: false,
         custom: true,
     })
 }

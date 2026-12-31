@@ -8,9 +8,9 @@ use cef::*;
 use cosmic::iced::{Rectangle, mouse::Interaction};
 
 use crate::clipboard::{self, MailRef};
-use crate::renderer::{MSG_BADGE, MSG_MEDIA, MSG_NOTIFY, MSG_SHARE};
+use crate::renderer::{MSG_BADGE, MSG_BUSY, MSG_MEDIA, MSG_NOTIFY, MSG_SHARE};
 use crate::surface::Region;
-use crate::view::{DialogKind, Download, DownloadState, FindResult, Navigation, PageDialog, SharedRef, WebEvent, WebView};
+use crate::view::{Busy, Close, DialogKind, Download, DownloadState, FindResult, Navigation, PageDialog, SharedRef, WebEvent, WebView};
 
 /// How big a page's own window is if it doesn't say, and the least it can be.
 const POPUP_SIZE: (u32, u32) = (500, 640);
@@ -88,19 +88,27 @@ wrap_client! {
         fn on_process_message_received(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             _source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
         ) -> ::std::os::raw::c_int {
             let Some(message) = message else { return 0 };
             let name = CefString::from(&message.name()).to_string();
-            if ![MSG_NOTIFY, MSG_SHARE, MSG_MEDIA, MSG_BADGE].contains(&name.as_str()) {
+            if ![MSG_NOTIFY, MSG_SHARE, MSG_MEDIA, MSG_BADGE, MSG_BUSY].contains(&name.as_str()) {
                 return 0;
             }
             let Some(args) = message.argument_list() else { return 1 };
             let arg = |i| CefString::from(&args.string(i)).to_string();
             if name == MSG_MEDIA {
                 self.shared.borrow_mut().media_changed(|m| (m.page_camera, m.page_screen) = (arg(0) == "1", arg(1) == "1"));
+                return 1;
+            }
+            if name == MSG_BUSY {
+                let Some(frame) = frame else { return 1 };
+                let id = CefString::from(&frame.identifier()).to_string();
+                let busy = Busy { sound: arg(0) == "1", call: arg(1) == "1" };
+                let frames = &mut self.shared.borrow_mut().busy;
+                if busy == Busy::default() { frames.remove(&id) } else { frames.insert(id, busy) };
                 return 1;
             }
             if name == MSG_BADGE {
@@ -693,6 +701,18 @@ wrap_jsdialog_handler! {
             callback: Option<&mut JsdialogCallback>,
         ) -> ::std::os::raw::c_int {
             let Some(callback) = callback else { return 0 };
+            let quiet = {
+                let mut s = self.shared.borrow_mut();
+                let quiet = s.closing == Some(Close::Quietly);
+                if quiet {
+                    s.closing = None;
+                }
+                quiet
+            };
+            if quiet {
+                callback.cont(0, None);
+                return 1;
+            }
             // Chromium no longer passes on the page's own message.
             let kind = DialogKind::Leave { reload: is_reload == 1 };
             let dialog = PageDialog { kind, origin: String::new(), message: String::new() };

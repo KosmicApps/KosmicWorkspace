@@ -200,6 +200,15 @@ mod tests {
         assert_eq!(ron::from_str::<Vec<Profile>>(&saved).unwrap(), profiles);
     }
 
+    /// As written by 0.2.0.
+    #[test]
+    fn settings_without_auto_sleep_still_load() {
+        let saved = ron::to_string(&work()).unwrap();
+        let old = saved.replace("auto_sleep:false,", "");
+        assert_ne!(old, saved);
+        assert_eq!(ron::from_str::<Vec<Profile>>(&old).unwrap(), work());
+    }
+
     #[test]
     fn a_service_added_back_finds_its_sign_in() {
         let mut all = work();

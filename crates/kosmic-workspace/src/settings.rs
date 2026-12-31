@@ -64,6 +64,7 @@ pub enum Flag {
     AtStart,
     Notifications,
     Unread,
+    AutoSleep,
     Media,
 }
 
@@ -205,6 +206,7 @@ pub fn update(dock: &mut Dock, change: Change) -> Task<cosmic::Action<Message>> 
                 Flag::AtStart => found.on_demand = !on,
                 Flag::Notifications => found.notifications = on,
                 Flag::Unread => found.unread = on,
+                Flag::AutoSleep => found.auto_sleep = on,
                 Flag::Media => found.media = on,
             }
             dock.sync_profiles();
@@ -427,12 +429,15 @@ fn options<'a>(dock: &'a Dock, profile: &'a Profile, app: &'a App) -> Element<'a
         .spacing(4)
         .push(shift("go-up-symbolic", true, at > 0))
         .push(shift("go-down-symbolic", false, at + 1 < profile.apps.len()));
-    widget::column::with_capacity(6)
+    let sleep = "Frees memory after 3 minutes in the background. While asleep it can't show notifications or unread counts, \
+                 so leave this off for apps you need to hear from.";
+    widget::column::with_capacity(7)
         .spacing(16)
         .padding([4, 0, 8, 44])
         .push(switch("Open with the profile", "Otherwise it opens the first time you click it.", !app.on_demand, Flag::AtStart, true))
         .push(switch("Notifications", "Show this app's desktop notifications.", app.notifications, Flag::Notifications, true))
         .push(switch("Unread count", "Show it on the icon, if the app says how much is unread.", app.unread, Flag::Unread, true))
+        .push(switch("Sleep when not in use", sleep, app.auto_sleep, Flag::AutoSleep, true))
         .push(switch("Camera, microphone and screen sharing", media, app.media, Flag::Media, !busy))
         .push(settings::item::builder("Position").description("Its place in the sidebar, and its Ctrl+number.").control(position))
         .push(

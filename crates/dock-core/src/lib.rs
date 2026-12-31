@@ -4,5 +4,6 @@ pub mod apps;
 pub mod links;
 pub mod profiles;
 pub mod shortcuts;
+pub mod sleep;
 pub mod downloads;
 pub mod unread;

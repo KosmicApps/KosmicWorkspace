@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use cosmic::iced::futures::StreamExt;
-use dock_web::{DialogKind, DownloadState, FindResult, InputEvent, Navigation, Options, WebEvent, WebView, engine};
+use dock_web::{Close, DialogKind, DownloadState, FindResult, InputEvent, Navigation, Options, WebEvent, WebView, engine};
 
 const PAGE: &str = "<!doctype html><title>start</title><script>window.atStart = matchMedia('(prefers-color-scheme: dark)').matches</script><link rel=icon href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEklEQVR4nGNQaPjwHx9mGBkKABNUo8F20FG9AAAAAElFTkSuQmCC'><body style='height:3000px'>
 <p>apple pear apple</p><p>apple</p>
@@ -369,6 +369,45 @@ async fn run(root: &Path) -> u32 {
         let ok = c.logged(want).await;
         c.report(name, ok);
     }
+
+    // Going to sleep. The page has no unsaved changes at first: it was just reloaded.
+    c.view.execute_js("addEventListener('beforeunload', (e) => e.preventDefault()); window.edited = true; localStorage.kept = 'yes'; console.log('[check]set')");
+    c.logged("set").await;
+    c.click(200, 200);
+    c.until(300, |_| false).await;
+    c.view.ask_to_close(Close::Quietly);
+    let refused = c.until(5000, |c| !c.view.is_closing()).await.0;
+    c.until(500, |_| false).await;
+    c.report("a page with changes can refuse to close", refused && !c.view.is_closed() && !c.view.has_dialog());
+    c.view.execute_js("console.log('[check]' + window.edited)");
+    let ok = c.logged("true").await;
+    c.report("and stays as it was", ok);
+    c.view.ask_to_close(Close::Asking);
+    c.until(5000, |c| c.view.has_dialog()).await;
+    let ok = c.view.dialog().is_some_and(|d| d.kind == DialogKind::Leave { reload: false });
+    c.report("or the user is asked", ok);
+    c.view.answer_dialog(false, None);
+    c.until(500, |_| false).await;
+    c.view.execute_js("console.log('[check]' + window.edited)");
+    let ok = c.logged("true").await;
+    c.report("and can keep it", ok && !c.view.is_closing() && !c.view.is_closed());
+    c.view.ask_to_close(Close::Asking);
+    c.until(5000, |c| c.view.has_dialog()).await;
+    c.view.answer_dialog(true, None);
+    let ok = c.until(5000, |c| c.view.is_closed()).await.0;
+    c.report("or let it close", ok);
+    let again = || WebView::new(Options { profile: Some(&root.join("profile-check")), size: (400, 300), ..Options::new(&url) }).expect("a browser");
+    c.view = again();
+    c.until(10_000, |c| c.view.is_created()).await;
+    c.until(1000, |_| false).await;
+    c.view.execute_js("console.log('[check]kept ' + localStorage.kept)");
+    let ok = c.logged("kept yes").await;
+    c.report("what it saved is there when it's opened again", ok);
+    c.view.ask_to_close(Close::Quietly);
+    let ok = c.until(5000, |c| c.view.is_closed()).await.0;
+    c.report("a page without changes closes when asked", ok);
+    c.view = again();
+    c.until(10_000, |c| c.view.is_created()).await;
 
     c.until(1500, |_| false).await;
     let (_, pumps) = c.until(2000, |_| false).await;
