@@ -56,7 +56,7 @@ A release, a choice of times, memory limits, a live memory view, a keyboard shor
   - [x] `just media-check`, with new cases: sound starting and stopping, and a call connection without mic or camera
   - [x] Existing: `just check`, `just clipboard-check`, `just camera-check`
   - [x] Scripted runs of the app on local pages, with a shortened wait: sleep and wake, front and background, switching profiles, a link to a sleeping app, and auto-sleep on and off
-- [ ] By hand: how the buttons, icon and sleeping page look in light and dark; a real Meet call with the mic and camera off, left in the background for over 3 minutes with auto-sleep on.
+- [x] By hand: how the buttons, icon and sleeping page look in light and dark; a real Meet call with the mic and camera off, left in the background for over 3 minutes with auto-sleep on.
 
 ## Decisions & history
 - 2026-12-31: Inactive means not in front, rather than no typing or clicking, so what you're looking at never disappears.
@@ -74,3 +74,4 @@ A release, a choice of times, memory limits, a live memory view, a keyboard shor
 - Sleep is also unavailable while a page waits for an answer. A page that hangs is closed after 5 seconds when put to sleep by hand.
 - "Go to home page" is now greyed out while a page waits for an answer. Before, it could be clicked and did nothing.
 - **Scripted runs:** `host-resolver-rules` can't be passed, as the app splits its Chromium flags at spaces. A local proxy works.
+- 2026-12-31: The maintainer did the checks by hand and found no problems.
