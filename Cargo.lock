@@ -1575,7 +1575,7 @@ dependencies = [
 
 [[package]]
 name = "dock-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ron",
  "serde",
@@ -1584,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "dock-spike"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dock-web",
  "libcosmic",
@@ -1595,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "dock-web"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cef",
  "iced_wgpu",
@@ -3249,7 +3249,7 @@ dependencies = [
 
 [[package]]
 name = "kosmic-workspace"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dirs",
  "dock-core",

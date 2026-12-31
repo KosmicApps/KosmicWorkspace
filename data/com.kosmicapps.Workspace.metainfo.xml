@@ -14,6 +14,7 @@
       <li>Links open in the app they belong to</li>
       <li>A status bar that shows which app is using your camera or microphone</li>
       <li>Downloads, to a folder you choose</li>
+      <li>Sleep, to free the memory of apps you aren't using</li>
     </ul>
   </description>
   <developer id="com.kosmicapps">
@@ -32,6 +33,15 @@
     <category>Network</category>
   </categories>
   <releases>
+    <release version="0.2.1" date="2026-12-31">
+      <description>
+        <ul>
+          <li>Put an app to sleep to free its memory, from its right-click menu or the status bar</li>
+          <li>Apps can go to sleep by themselves after 3 minutes in the background, if you turn that on for them</li>
+          <li>A home button in the status bar</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-30">
       <description>
         <ul>
